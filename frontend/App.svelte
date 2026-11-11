@@ -1188,7 +1188,7 @@
           ><option>Steam</option><option>Epic</option><option>Xbox</option
           ></select
         ></label
-      ><label
+      >{#if importSource !== 'Xbox'}<label
         >{importSource === 'Epic' ? 'Manifest folder' : 'Library folder'}
         <div class="input-action">
           <input
@@ -1203,7 +1203,7 @@
               })}>Browse</Button
           >
         </div></label
-      >{#if importSource === 'Steam'}<details>
+      >{/if}{#if importSource === 'Steam'}<details>
           <summary>Include owned, uninstalled games</summary><label
             >SteamID64<input
               bind:value={accountId}

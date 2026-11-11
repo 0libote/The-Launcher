@@ -1,8 +1,19 @@
-//! Xbox / Xbox Game Pass local import. First slice only: installed UWP
-//! packages on Windows, mirroring how Playnite matches installed
-//! `GetUWPApps` entries against its account titles. Account-owned titles,
-//! console-only games, playtime sync, and install/uninstall watchers need an
-//! authenticated Xbox API and remain future work.
+//! Xbox / Microsoft Store local import: installed launchable apps, mirroring
+//! how Playnite lists `GetUWPApps` entries.
+//!
+//! The scan asks PowerShell for each package's manifest (`AppId` and display
+//! name per `Application`), because `C:\Program Files\WindowsApps` is ACL
+//! protected and Rust cannot read `AppxManifest.xml` directly. Only
+//! applications with a Start/AppsFolder entry survive (`AppListEntry="none"`
+//! is skipped, like Playnite's `AppListEntry != "none"` filter); frameworks,
+//! resource packages and Windows OS components never become games.
+//!
+//! This covers Xbox PC / Game Pass titles installed on this machine (they
+//! are Appx packages too). Owned-but-not-installed Game Pass catalog titles
+//! need an authenticated Xbox API and stay future work: Playnite's own Xbox
+//! auth has repeatedly broken, so this import stays login-free on purpose.
+//! Anything launchable but not a game (Calculator, Teams, ...) imports with
+//! a correct moniker and can be hidden, exactly like Steam hidden entries.
 
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
@@ -36,8 +47,21 @@ struct AppxPackage {
     name: String,
     #[serde(default, alias = "PackageFamilyName")]
     package_family_name: String,
+    /// Manifest `Application/@Id` (the `!App` half of the AppsFolder
+    /// moniker). Absent in legacy `Select-Object` JSON, which falls back to
+    /// reading the local manifest file.
+    #[serde(default, alias = "AppId")]
+    app_id: String,
+    /// Manifest `VisualElements/@DisplayName`, unless it is an unresolvable
+    /// `ms-resource:` reference (PowerShell already blanks those).
+    #[serde(default, alias = "DisplayName")]
+    display_name: String,
     #[serde(default, alias = "InstallLocation")]
     install_location: String,
+    #[serde(default, alias = "IsFramework")]
+    is_framework: bool,
+    #[serde(default, alias = "IsResourcePackage")]
+    is_resource_package: bool,
 }
 
 /// Import installed Xbox (UWP) games. Windows-only; elsewhere this fails
@@ -54,22 +78,93 @@ pub fn import(options: ImportOptions) -> Result<ImportResult> {
     Ok(parse_appx(&text))
 }
 
-/// Run PowerShell to list installed UWP packages as JSON.
+/// Run PowerShell to list installed packages with their manifest-derived
+/// launchable applications as JSON. `powershell` 5.1 ships with Windows;
+/// `pwsh` is the fallback. `-ExecutionPolicy Bypass` keeps locked-down
+/// machine policies from failing the scan.
+///
+/// The script travels over stdin (`-Command -`), never the command line:
+/// argv quoting mangles embedded quotes, while stdin arrives byte-exact.
 #[cfg(windows)]
 fn read_appx_packages() -> Result<String> {
-    let output = std::process::Command::new("powershell")
+    // WinPS 5.1 syntax only (no `?:`, no `??`). Hidden apps
+    // (`AppListEntry="none"`) and unreadable manifests never leave
+    // PowerShell, where the package APIs work without file access.
+    const SCAN: &str = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); $rows = @(Get-AppxPackage | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage } | ForEach-Object { $pkg = $_; try { $man = Get-AppxPackageManifest -Package $pkg.PackageFullName } catch { $man = $null }; if ($null -eq $man -or $null -eq $man.Package.Applications) { return }; foreach ($app in @($man.Package.Applications.Application)) { if ($null -eq $app) { continue }; $id = $app.GetAttribute('Id'); if ([string]::IsNullOrWhiteSpace($id)) { continue }; if ($app.OuterXml -match 'AppListEntry=\"none\"') { continue }; $disp = ''; $m = [regex]::Match($app.OuterXml, 'DisplayName=\"([^\"]*)\"'); if ($m.Success) { $disp = $m.Groups[1].Value }; if ($disp -like 'ms-resource*') { $disp = '' }; [pscustomobject]@{ Name = $pkg.Name; PackageFamilyName = $pkg.PackageFamilyName; AppId = $id; DisplayName = $disp; InstallLocation = $pkg.InstallLocation; IsFramework = [bool]$pkg.IsFramework; IsResourcePackage = [bool]$pkg.IsResourcePackage } } }); $rows | ConvertTo-Json -Depth 3 -Compress";
+    let mut missing = 0;
+    for shell in ["powershell", "pwsh"] {
+        match run_scan_script(shell, SCAN) {
+            Ok(output) => {
+                if !output.status.success() {
+                    let detail = decode_ps_output(&output.stderr);
+                    let detail = detail.trim().chars().take(300).collect::<String>();
+                    if detail.is_empty() {
+                        bail!("Xbox package lookup failed; PowerShell reported an error");
+                    }
+                    bail!("Xbox package lookup failed: {detail}");
+                }
+                return Ok(decode_ps_output(&output.stdout));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing += 1;
+                continue;
+            }
+            Err(error) => return Err(error).context("Cannot list Xbox packages"),
+        }
+    }
+    if missing > 0 {
+        bail!("Cannot list Xbox packages; no PowerShell is available");
+    }
+    unreachable!("shell list is never empty")
+}
+
+/// Feed a script to PowerShell over stdin and collect its output.
+#[cfg(windows)]
+fn run_scan_script(shell: &str, script: &str) -> std::io::Result<std::process::Output> {
+    use std::io::Write;
+    let mut child = std::process::Command::new(shell)
         .args([
             "-NoProfile",
             "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
             "-Command",
-            "Get-AppxPackage | Select-Object Name, PackageFamilyName, InstallLocation | ConvertTo-Json -Depth 3 -Compress",
+            "-",
         ])
-        .output()
-        .context("Cannot list Xbox packages; PowerShell is unavailable")?;
-    if !output.status.success() {
-        bail!("Xbox package lookup failed; PowerShell reported an error");
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()?;
+    child
+        .stdin
+        .take()
+        .expect("scan script needs piped stdin")
+        .write_all(script.as_bytes())?;
+    child.wait_with_output()
+}
+
+/// PowerShell console output is usually UTF-8 but can arrive as UTF-16LE;
+/// never fail the whole import on undecodable bytes.
+fn decode_ps_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
     }
-    String::from_utf8(output.stdout).context("Xbox package list is not valid text")
+    let mut data = bytes;
+    if data.starts_with(&[0xFF, 0xFE]) {
+        data = &data[2..];
+    }
+    if data.len().is_multiple_of(2) {
+        let mut units = Vec::with_capacity(data.len() / 2);
+        let mut i = 0;
+        while i + 1 < data.len() {
+            units.push(u16::from_le_bytes([data[i], data[i + 1]]));
+            i += 2;
+        }
+        if let Ok(text) = String::from_utf16(&units) {
+            return text;
+        }
+    }
+    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[cfg(not(windows))]
@@ -77,10 +172,10 @@ fn read_appx_packages() -> Result<String> {
     bail!("Xbox import needs Windows; UWP packages cannot be listed here")
 }
 
-/// Parse `Get-AppxPackage | ConvertTo-Json` output. Handles an array, a
-/// single object, or empty output. Non-game packages are kept: without the
-/// authenticated title API we cannot tell games from apps, so the user hides
-/// non-games (like Steam hidden entries). Malformed entries become warnings.
+/// Parse package JSON. Handles an array, a single object, or empty output.
+/// Rows carry one manifest `Application` each: frameworks, resource
+/// packages, OS components and malformed entries are skipped with aggregate
+/// warnings instead of failing the import or flooding it per row.
 pub fn parse_appx(text: &str) -> ImportResult {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed == "null" {
@@ -116,23 +211,43 @@ pub fn parse_appx(text: &str) -> ImportResult {
             warnings,
         };
     }
+    let mut skipped_frameworks = 0;
+    let mut skipped_system = 0;
+    let mut skipped_broken = 0;
     for package in packages {
         let family = package.package_family_name.trim().to_string();
         if family.is_empty() {
-            warnings.push("Skipping a package without a family name".into());
+            skipped_broken += 1;
             continue;
         }
-        let name = if package.name.trim().is_empty() {
-            family.clone()
-        } else {
-            package.name.trim().to_string()
-        };
+        if package.is_framework || package.is_resource_package {
+            skipped_frameworks += 1;
+            continue;
+        }
         let install = if package.install_location.trim().is_empty() {
             None
         } else {
             Some(PathBuf::from(package.install_location.trim()))
         };
-        let app_id = app_id_for_install(install.as_deref());
+        if install.as_deref().is_some_and(under_windows_root) {
+            skipped_system += 1;
+            continue;
+        }
+        let app_id = if package.app_id.trim().is_empty() {
+            // Legacy `Select-Object` JSON without manifest data.
+            app_id_for_install(install.as_deref())
+        } else {
+            package.app_id.trim().to_string()
+        };
+        let name = if package.display_name.trim().is_empty() {
+            if package.name.trim().is_empty() {
+                family.clone()
+            } else {
+                package.name.trim().to_string()
+            }
+        } else {
+            package.display_name.trim().to_string()
+        };
         let package_id = format!("{family}!{app_id}");
         if by_id.contains_key(&package_id.to_lowercase()) {
             continue;
@@ -146,9 +261,40 @@ pub fn parse_appx(text: &str) -> ImportResult {
             },
         );
     }
+    if skipped_frameworks > 0 {
+        warnings.push(format!(
+            "Skipped {skipped_frameworks} framework/resource packages (support libraries, not games)"
+        ));
+    }
+    if skipped_system > 0 {
+        warnings.push(format!(
+            "Skipped {skipped_system} Windows components (Settings and other OS entries, not games)"
+        ));
+    }
+    if skipped_broken > 0 {
+        warnings.push(format!(
+            "Skipped {skipped_broken} packages without a family name"
+        ));
+    }
     let mut games: Vec<XboxGame> = by_id.into_values().collect();
     games.sort_by(|a, b| a.name.cmp(&b.name).then(a.package_id.cmp(&b.package_id)));
     ImportResult { games, warnings }
+}
+
+/// True when `dir` lives under the Windows directory, where Store games
+/// never install (they use `WindowsApps`/`XboxGames`). OS components
+/// (Settings, widget hosts, ...) are skipped on that basis.
+fn under_windows_root(dir: &Path) -> bool {
+    let root = std::env::var("SystemRoot")
+        .or_else(|_| std::env::var("windir"))
+        .unwrap_or_else(|_| "C:\\Windows".to_string());
+    let normal = |p: &str| p.replace('/', "\\").to_ascii_lowercase();
+    let dir = normal(&dir.to_string_lossy());
+    let mut root = normal(&root);
+    while root.ends_with('\\') {
+        root.pop();
+    }
+    dir == root || dir.starts_with(&format!("{root}\\"))
 }
 
 /// Best-effort Application Id from `AppxManifest.xml`. Most games use `App`;
@@ -228,6 +374,48 @@ mod tests {
     }
 
     #[test]
+    fn manifest_rows_use_app_id_and_display_name() {
+        let parsed = parse_appx(
+            r#"[{"Name":"MSTeams","PackageFamilyName":"MSTeams_8wekyb3d8bbwe","AppId":"MSTeams","DisplayName":"Microsoft Teams","InstallLocation":"C:\\Program Files\\WindowsApps\\MSTeams_x64__8wekyb3d8bbwe","IsFramework":false,"IsResourcePackage":false}]"#,
+        );
+        assert_eq!(parsed.games.len(), 1);
+        assert_eq!(parsed.games[0].package_id, "MSTeams_8wekyb3d8bbwe!MSTeams");
+        assert_eq!(parsed.games[0].name, "Microsoft Teams");
+        assert!(parsed.warnings.is_empty());
+    }
+
+    #[test]
+    fn blank_display_name_falls_back_to_package_name() {
+        let parsed = parse_appx(
+            r#"[{"Name":"Microsoft.MicrosoftStickyNotes","PackageFamilyName":"Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe","AppId":"App","DisplayName":"","InstallLocation":"C:\\Program Files\\WindowsApps\\Sticky","IsFramework":false,"IsResourcePackage":false}]"#,
+        );
+        assert_eq!(parsed.games.len(), 1);
+        assert_eq!(parsed.games[0].name, "Microsoft.MicrosoftStickyNotes");
+    }
+
+    #[test]
+    fn filters_frameworks_resources_and_windows_components() {
+        let parsed = parse_appx(
+            r#"[
+                {"Name":"Game","PackageFamilyName":"Game_abc","AppId":"Game","DisplayName":"Game","InstallLocation":"C:\\XboxGames\\Game","IsFramework":false,"IsResourcePackage":false},
+                {"Name":"VCLibs","PackageFamilyName":"VCLibs_abc","AppId":"App","DisplayName":"","InstallLocation":"","IsFramework":true,"IsResourcePackage":false},
+                {"Name":"LangPack","PackageFamilyName":"LangPack_abc","AppId":"App","DisplayName":"","InstallLocation":"","IsFramework":false,"IsResourcePackage":true},
+                {"Name":"windows.immersivecontrolpanel","PackageFamilyName":"windows.immersivecontrolpanel_cw5n1h2txyewy","AppId":"microsoft.windows.immersivecontrolpanel","DisplayName":"","InstallLocation":"C:\\Windows\\ImmersiveControlPanel","IsFramework":false,"IsResourcePackage":false}
+            ]"#,
+        );
+        assert_eq!(parsed.games.len(), 1);
+        assert_eq!(parsed.games[0].package_id, "Game_abc!Game");
+        assert_eq!(parsed.warnings.len(), 2, "one aggregate per skip class");
+        assert!(parsed.warnings.iter().any(|w| w.contains("framework")));
+        assert!(
+            parsed
+                .warnings
+                .iter()
+                .any(|w| w.contains("Windows components"))
+        );
+    }
+
+    #[test]
     fn dedupes_case_insensitively_and_sorts() {
         let parsed = parse_appx(
             r#"[{"Name":"Zulu","PackageFamilyName":"FAM_Z","InstallLocation":""},
@@ -260,6 +448,33 @@ mod tests {
         assert!(crate::launch::xbox_shell_moniker("  ").is_err());
     }
 
+    #[test]
+    fn windows_root_matching_ignores_case_separators_and_trailing_slash() {
+        for dir in [
+            "C:\\Windows",
+            "C:\\Windows\\",
+            "C:\\Windows\\SystemApps\\Foo",
+            "c:/windows/immersivecontrolpanel",
+        ] {
+            assert!(under_windows_root(Path::new(dir)), "{dir}");
+        }
+        for dir in ["C:\\WindowsApps\\Game", "C:\\XboxGames\\Game", "C:\\Games"] {
+            assert!(!under_windows_root(Path::new(dir)), "{dir}");
+        }
+    }
+
+    #[test]
+    fn decodes_utf16_powershell_output() {
+        let json = r#"[{"Name":"G","PackageFamilyName":"F","AppId":"A","InstallLocation":""}]"#;
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in json.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert!(decode_ps_output(&bytes).contains("PackageFamilyName"));
+        assert!(decode_ps_output(json.as_bytes()).contains("PackageFamilyName"));
+        // Truncated output never panics; it degrades to a lossy string.
+        assert!(!decode_ps_output(&[0xFF, 0xFE, 0x41]).is_empty());
+    }
     #[test]
     fn missing_family_name_warns() {
         let parsed =
