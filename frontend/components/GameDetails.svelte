@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Game } from '../lib/model';
-  import { lastPlayed, source } from '../lib/model';
+  import { gameAction, lastPlayed, source } from '../lib/model';
   import ArtworkImage from './ArtworkImage.svelte';
   import Cover from './Cover.svelte';
   import Button from './ui/button.svelte';
@@ -32,32 +32,28 @@
     busy: boolean;
     openLink: (index: number) => void;
   } = $props();
-  const playLabel = $derived(
-    game.installed === false && game.target.kind === 'steam'
-      ? 'Install with Steam'
-      : 'Play game',
-  );
+  const action = $derived(gameAction(game));
 </script>
 
 <section class="game-details" aria-label={`${game.name} details`}>
   {#if game.metadata.background}<div class="detail-hero">
-    <ArtworkImage {game} kind="background" />
-    <div class="detail-hero-scrim" aria-hidden="true"></div>
-    <span class="detail-hero-source">{source(game)}</span>
-    <Button
-      variant="icon"
-      class="detail-hero-close"
-      onclick={close}
-      aria-label="Close game details"><Icon name="close" /></Button
-    >
-  </div>{/if}
+      <ArtworkImage {game} kind="background" />
+      <div class="detail-hero-scrim" aria-hidden="true"></div>
+      <span class="detail-hero-source">{source(game)}</span>
+      <Button
+        variant="icon"
+        class="detail-hero-close"
+        onclick={close}
+        aria-label="Close game details"><Icon name="close" /></Button
+      >
+    </div>{/if}
   {#if game.metadata.logo}<div class="detail-logo">
       <ArtworkImage {game} kind="logo" />
     </div>{/if}
   <div class="detail-identity" class:no-hero={!game.metadata.background}>
-    {#if cover || game.cover}<div class="detail-cover"
-        ><Cover {game} url={cover} /></div
-      >{/if}
+    {#if cover || game.cover}<div class="detail-cover">
+        <Cover {game} url={cover} />
+      </div>{/if}
     <div class="detail-heading">
       <div class="detail-title">
         <h2>{game.name}</h2>
@@ -83,11 +79,7 @@
     </div>
   </div>
   <Button class="play-button" disabled={busy} onclick={play}
-    ><Icon
-      name={game.installed === false && game.target.kind === 'steam'
-        ? 'download'
-        : 'play'}
-    />{playLabel}</Button
+    ><Icon name={action.icon} />{action.label}</Button
   >
   <div class="detail-columns">
     <div class="detail-main">

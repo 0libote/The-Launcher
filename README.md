@@ -8,7 +8,8 @@ A personal game shelf with a Svelte 5 / TypeScript interface and a Tauri 2 / Rus
 
 - Browse grid, list, and shelf views; search titles, genres, and tags; filter favorites, recently played, installed games, and stores.
 - Add and edit executable entries, arguments, working directories, tags, and series. Favorite, hide, restore, or remove entries without deleting game files.
-- Import installed Steam, Epic, and Xbox entries. Steam optionally imports account-owned games using a session-only API key. Scans merge without replacing your custom titles, favorites, or covers.
+- On Windows, The Launcher discovers installed Epic and Xbox games automatically. Sync Xbox purchases through Microsoft sign-in, or browse the local Epic library and regional PC Game Pass catalogs. Game entries open the store’s install flow, and refreshes preserve custom titles, favorites, and covers.
+- Import installed Steam games, with an optional session-only API key for your Steam account library.
 - Launch through the executable or the correct store client. Known uninstalled Steam entries request installation, without recording a played timestamp.
 - Match games to Steam metadata; download descriptions and artwork; preview/select alternate artwork; use local PNG/JPEG covers or original generated fallback art.
 - Change named layouts, colors, cover sizes, navigation/details placement, and default view in **Preferences**. Changes preview live; Cancel restores the previous appearance.

@@ -1,3 +1,11 @@
+export const gamePassPlans = {
+  pc: 'PC Game Pass',
+  essential: 'Essential',
+  premium: 'Premium',
+  ultimate: 'Ultimate',
+} as const;
+export type GamePassPlan = keyof typeof gamePassPlans;
+
 export type Target =
   | {
       kind: 'executable';
@@ -12,7 +20,16 @@ export type Target =
       catalog_namespace: string;
       catalog_item_id: string;
     }
-  | { kind: 'xbox'; package_id: string };
+  | { kind: 'xbox'; package_id: string; product_id?: string }
+  | {
+      kind: 'xbox_store';
+      product_id: string;
+      package_id: string | null;
+      package_families: string[];
+      game_pass: boolean;
+      account_owned?: boolean;
+      game_pass_plans?: GamePassPlan[];
+    };
 export interface Metadata {
   steam_app_id?: number | null;
   description: string;
@@ -53,6 +70,7 @@ export type Collection =
   | 'Steam'
   | 'Epic'
   | 'Xbox'
+  | 'Game Pass'
   | 'Hidden';
 export type Sort = 'name' | 'recent' | 'added';
 export interface Layout {
@@ -177,9 +195,29 @@ export const defaultWorkspace = (): Workspace => ({
   ],
 });
 export function source(game: Game): string {
-  return { executable: 'PC', steam: 'Steam', epic: 'Epic', xbox: 'Xbox' }[
-    game.target.kind
-  ];
+  return {
+    executable: 'PC',
+    steam: 'Steam',
+    epic: 'Epic',
+    xbox: 'Xbox',
+    xbox_store: 'Xbox',
+  }[game.target.kind];
+}
+
+export function gameAction(game: Game) {
+  if (game.installed !== false || game.target.kind === 'executable')
+    return { verb: 'Play', label: 'Play game', icon: 'play' } as const;
+  const store =
+    game.target.kind === 'xbox'
+      ? 'Microsoft Store'
+      : game.target.kind === 'xbox_store'
+        ? 'Xbox'
+        : source(game);
+  return {
+    verb: 'Install',
+    label: `Install with ${store}`,
+    icon: 'download',
+  } as const;
 }
 // A target identifies the entry independently of the currently sorted/filtered view.
 export const asciiLower = (value: string) =>
@@ -193,6 +231,8 @@ export function identity(game: Game): string {
       return `epic:${asciiLower(target.app_name)}`;
     case 'xbox':
       return `xbox:${asciiLower(target.package_id)}`;
+    case 'xbox_store':
+      return `xbox-store:${target.product_id.toUpperCase()}`;
     case 'executable':
       return `executable:${target.path}`;
   }
@@ -203,12 +243,28 @@ export function filterGames(
   query: string,
   sort: Sort,
   installedOnly = false,
+  gamePassPlan: GamePassPlan | 'all' = 'all',
 ): Game[] {
   const term = query.trim().toLocaleLowerCase();
   const result = games.filter((game) => {
     if (collection === 'Hidden' ? !game.hidden : game.hidden) return false;
     if (collection === 'Favorites' && !game.favorite) return false;
     if (collection === 'Recently played' && !game.last_launched) return false;
+    if (
+      collection === 'Game Pass' &&
+      (game.target.kind !== 'xbox_store' ||
+        !game.target.game_pass ||
+        (gamePassPlan !== 'all' &&
+          !game.target.game_pass_plans?.includes(gamePassPlan)))
+    )
+      return false;
+    if (
+      (collection === 'All games' || collection === 'Xbox') &&
+      game.target.kind === 'xbox_store' &&
+      !game.target.package_id &&
+      !game.target.account_owned
+    )
+      return false;
     if (
       ['PC', 'Steam', 'Epic', 'Xbox'].includes(collection) &&
       source(game) !== collection

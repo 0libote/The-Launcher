@@ -26,6 +26,18 @@ pub enum Target {
     },
     Xbox {
         package_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        product_id: Option<String>,
+    },
+    XboxStore {
+        product_id: String,
+        package_id: Option<String>,
+        package_families: Vec<String>,
+        game_pass: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        account_owned: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        game_pass_plans: Vec<crate::game_pass::Plan>,
     },
 }
 
@@ -57,7 +69,10 @@ impl Game {
         match &self.target {
             Target::Steam { app_id } => format!("steam:{app_id}"),
             Target::Epic { app_name, .. } => format!("epic:{}", app_name.to_ascii_lowercase()),
-            Target::Xbox { package_id } => format!("xbox:{}", package_id.to_ascii_lowercase()),
+            Target::Xbox { package_id, .. } => format!("xbox:{}", package_id.to_ascii_lowercase()),
+            Target::XboxStore { product_id, .. } => {
+                format!("xbox-store:{}", product_id.to_ascii_uppercase())
+            }
             Target::Executable { path, .. } => {
                 let text = path.to_string_lossy();
                 if cfg!(windows) {
@@ -74,7 +89,7 @@ impl Game {
             Target::Executable { .. } => "PC",
             Target::Steam { .. } => "Steam",
             Target::Epic { .. } => "Epic",
-            Target::Xbox { .. } => "Xbox",
+            Target::Xbox { .. } | Target::XboxStore { .. } => "Xbox",
         }
     }
 
@@ -101,7 +116,12 @@ impl Library {
     /// Resolve a stable [`Game::handle`] to its current index. Handles
     /// survive removals and reordering; indices do not leave this function.
     pub fn index_of(&self, handle: &str) -> Option<usize> {
-        self.games.iter().position(|game| game.handle() == handle)
+        self.games.iter().position(|game| game.handle() == handle).or_else(|| {
+            let package = handle.strip_prefix("xbox:")?;
+            self.games.iter().position(|game| {
+                matches!(&game.target, Target::XboxStore { package_id: Some(id), .. } if id.eq_ignore_ascii_case(package))
+            })
+        })
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -157,9 +177,11 @@ impl Library {
     ) -> Result<T> {
         let mut next = self.clone();
         let result = edit(&mut next)?;
-        next.validate()?;
-        next.save(path)?;
-        *self = next;
+        if next != *self {
+            next.validate()?;
+            next.save(path)?;
+            *self = next;
+        }
         Ok(result)
     }
 
@@ -182,7 +204,10 @@ fn same_target(a: &Target, b: &Target) -> bool {
         (Target::Epic { app_name: a, .. }, Target::Epic { app_name: b, .. }) => {
             a.eq_ignore_ascii_case(b)
         }
-        (Target::Xbox { package_id: a }, Target::Xbox { package_id: b }) => {
+        (Target::Xbox { package_id: a, .. }, Target::Xbox { package_id: b, .. }) => {
+            a.eq_ignore_ascii_case(b)
+        }
+        (Target::XboxStore { product_id: a, .. }, Target::XboxStore { product_id: b, .. }) => {
             a.eq_ignore_ascii_case(b)
         }
         (Target::Executable { path: a, .. }, Target::Executable { path: b, .. }) => {
@@ -207,8 +232,15 @@ pub fn validate_game(game: &Game) -> Result<()> {
             catalog_namespace: _,
             catalog_item_id: _,
         } if app_name.trim().is_empty() => bail!("Epic app name must not be empty"),
-        Target::Xbox { package_id } if package_id.trim().is_empty() => {
+        Target::Xbox { package_id, .. } if package_id.trim().is_empty() => {
             bail!("Xbox package ID must not be empty")
+        }
+        Target::XboxStore { product_id, .. }
+        | Target::Xbox {
+            product_id: Some(product_id),
+            ..
+        } if !crate::game_pass::valid_product_id(product_id) => {
+            bail!("Invalid Microsoft Store product ID")
         }
         Target::Executable { path, .. } if !path.is_absolute() => {
             bail!("Executable path must be absolute")
@@ -316,6 +348,7 @@ mod tests {
             name: "Xbox game".into(),
             target: Target::Xbox {
                 package_id: package.into(),
+                product_id: None,
             },
             favorite: false,
             last_launched: None,

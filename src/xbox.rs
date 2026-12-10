@@ -1,17 +1,14 @@
-//! Xbox / Xbox Game Pass local import. First slice only: installed UWP
-//! packages on Windows, mirroring how Playnite matches installed
-//! `GetUWPApps` entries against its account titles. Account-owned titles,
-//! console-only games, playtime sync, and install/uninstall watchers need an
-//! authenticated Xbox API and remain future work.
-
+use crate::game_pass::valid_product_id;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XboxGame {
     /// AppsFolder moniker `<PackageFamilyName>!<AppId>`.
     pub package_id: String,
+    pub product_id: Option<String>,
     pub name: String,
     pub install_location: Option<PathBuf>,
 }
@@ -38,6 +35,8 @@ struct AppxPackage {
     package_family_name: String,
     #[serde(default, alias = "InstallLocation")]
     install_location: String,
+    #[serde(default)]
+    app_user_model_id: String,
 }
 
 /// Import installed Xbox (UWP) games. Windows-only; elsewhere this fails
@@ -54,16 +53,38 @@ pub fn import(options: ImportOptions) -> Result<ImportResult> {
     Ok(parse_appx(&text))
 }
 
-/// Run PowerShell to list installed UWP packages as JSON.
 #[cfg(windows)]
 fn read_appx_packages() -> Result<String> {
-    let output = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "Get-AppxPackage | Select-Object Name, PackageFamilyName, InstallLocation | ConvertTo-Json -Depth 3 -Compress",
-        ])
+    use std::os::windows::process::CommandExt;
+
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+$gamingPackages = Get-Item -LiteralPath 'HKLM:\SOFTWARE\Microsoft\GamingServices\PackageRepository\Package' -ErrorAction SilentlyContinue
+$apps = @{}
+Get-StartApps | ForEach-Object {
+    $family, $id = $_.AppID -split '!', 2
+    if ($id -and !$apps.ContainsKey($family)) { $apps[$family] = $_ }
+}
+$games = @(Get-AppxPackage -PackageTypeFilter Main | ForEach-Object {
+    $family = $_.PackageFamilyName
+    $app = $apps[$family]
+    if (!$app -or !$_.InstallLocation -or $_.SignatureKind -ne 'Store') { return }
+    $registered = $null -ne $gamingPackages -and $gamingPackages.Property -contains $_.PackageFullName
+    if ($registered -or (Test-Path -LiteralPath (Join-Path $_.InstallLocation 'MicrosoftGame.config') -PathType Leaf -ErrorAction SilentlyContinue)) {
+        [PSCustomObject]@{
+            Name = $app.Name
+            PackageFamilyName = $family
+            InstallLocation = $_.InstallLocation
+            app_user_model_id = $app.AppID
+        }
+    }
+})
+ConvertTo-Json -InputObject $games -Depth 3 -Compress
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output()
         .context("Cannot list Xbox packages; PowerShell is unavailable")?;
     if !output.status.success() {
@@ -77,46 +98,31 @@ fn read_appx_packages() -> Result<String> {
     bail!("Xbox import needs Windows; UWP packages cannot be listed here")
 }
 
-/// Parse `Get-AppxPackage | ConvertTo-Json` output. Handles an array, a
-/// single object, or empty output. Non-game packages are kept: without the
-/// authenticated title API we cannot tell games from apps, so the user hides
-/// non-games (like Steam hidden entries). Malformed entries become warnings.
 pub fn parse_appx(text: &str) -> ImportResult {
     let trimmed = text.trim();
     if trimmed.is_empty() || trimmed == "null" {
         return ImportResult::default();
     }
-    let values: Vec<serde_json::Value> = if trimmed.starts_with('[') {
-        serde_json::from_str(trimmed).unwrap_or_default()
-    } else {
-        serde_json::from_str::<serde_json::Value>(trimmed)
-            .map(|v| vec![v])
-            .unwrap_or_default()
-    };
-    // Fall back to typed parsing when the untyped route yields nothing.
-    let packages: Vec<AppxPackage> = if values.is_empty() {
-        serde_json::from_str::<Vec<AppxPackage>>(trimmed).unwrap_or_else(|_| {
-            serde_json::from_str::<AppxPackage>(trimmed)
-                .map(|p| vec![p])
-                .unwrap_or_default()
-        })
-    } else {
-        values
-            .iter()
-            .filter_map(|v| serde_json::from_value::<AppxPackage>(v.clone()).ok())
-            .collect()
+    let values = match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(serde_json::Value::Array(rows)) => rows,
+        Ok(row @ serde_json::Value::Object(_)) => vec![row],
+        _ => {
+            return ImportResult {
+                games: Vec::new(),
+                warnings: vec![
+                    "Xbox package list could not be understood; nothing was imported".into(),
+                ],
+            };
+        }
     };
 
     let mut warnings = Vec::new();
     let mut by_id: HashMap<String, XboxGame> = HashMap::new();
-    if packages.is_empty() && !trimmed.is_empty() {
-        warnings.push("Xbox package list could not be understood; nothing was imported".into());
-        return ImportResult {
-            games: Vec::new(),
-            warnings,
+    for value in values {
+        let Ok(package) = serde_json::from_value::<AppxPackage>(value) else {
+            warnings.push("Skipping an invalid Xbox package record".into());
+            continue;
         };
-    }
-    for package in packages {
         let family = package.package_family_name.trim().to_string();
         if family.is_empty() {
             warnings.push("Skipping a package without a family name".into());
@@ -132,23 +138,46 @@ pub fn parse_appx(text: &str) -> ImportResult {
         } else {
             Some(PathBuf::from(package.install_location.trim()))
         };
-        let app_id = app_id_for_install(install.as_deref());
-        let package_id = format!("{family}!{app_id}");
-        if by_id.contains_key(&package_id.to_lowercase()) {
+        let package_id = if package.app_user_model_id.is_empty() {
+            format!("{family}!{}", app_id_for_install(install.as_deref()))
+        } else if package_family(&package.app_user_model_id).eq_ignore_ascii_case(&family) {
+            package.app_user_model_id
+        } else {
+            warnings.push("Skipping an Xbox package with a mismatched application ID".into());
             continue;
-        }
-        by_id.insert(
-            package_id.to_lowercase(),
-            XboxGame {
+        };
+        by_id
+            .entry(package_id.to_ascii_lowercase())
+            .or_insert(XboxGame {
                 package_id,
+                product_id: install.as_deref().and_then(store_id_for_install),
                 name,
                 install_location: install,
-            },
-        );
+            });
     }
     let mut games: Vec<XboxGame> = by_id.into_values().collect();
     games.sort_by(|a, b| a.name.cmp(&b.name).then(a.package_id.cmp(&b.package_id)));
     ImportResult { games, warnings }
+}
+
+pub fn package_family(moniker: &str) -> &str {
+    moniker.split_once('!').map_or("", |(family, _)| family)
+}
+
+fn store_id_for_install(directory: &Path) -> Option<String> {
+    let mut text = String::new();
+    std::fs::File::open(directory.join("MicrosoftGame.config"))
+        .ok()?
+        .take(64 * 1024)
+        .read_to_string(&mut text)
+        .ok()?;
+    let id = text
+        .split_once("<StoreId>")?
+        .1
+        .split_once("</StoreId>")?
+        .0
+        .trim();
+    valid_product_id(id).then(|| id.to_ascii_uppercase())
 }
 
 /// Best-effort Application Id from `AppxManifest.xml`. Most games use `App`;
@@ -236,6 +265,26 @@ mod tests {
         );
         assert_eq!(parsed.games.len(), 2);
         assert_eq!(parsed.games[0].name, "Alpha");
+    }
+
+    #[test]
+    fn reads_valid_store_id_from_the_installed_game_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("MicrosoftGame.config");
+        let input = serde_json::json!({
+            "Name": "Title",
+            "PackageFamilyName": "Family_PC",
+            "InstallLocation": dir.path(),
+            "app_user_model_id": "Family_PC!Game",
+        })
+        .to_string();
+        std::fs::write(&config, "<Game><StoreId> 9p8lr42ptrgj </StoreId></Game>").unwrap();
+        assert_eq!(
+            parse_appx(&input).games[0].product_id.as_deref(),
+            Some("9P8LR42PTRGJ")
+        );
+        std::fs::write(&config, "<Game><StoreId>bad/id</StoreId></Game>").unwrap();
+        assert_eq!(parse_appx(&input).games[0].product_id, None);
     }
 
     #[test]

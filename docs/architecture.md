@@ -16,7 +16,7 @@ The earlier fully-Rust/no-webview constraint has been superseded by the product 
 - `frontend/lib/artwork.ts`: lazy thumbnail requests, four in-flight requests, 64-entry LRU cache.
 - `src/main.rs`: existing data location, single-instance lock, fail-safe startup, Tauri command registration.
 - `src/desktop.rs`: validated application services and Tauri commands. Pure services compile/test without GUI libraries; native commands are behind the `desktop` feature.
-- `src/library.rs`, `launch.rs`, `steam.rs`, `epic.rs`, `xbox.rs`, `metadata.rs`, `workspace.rs`: retained native domains and their fixture tests.
+- `src/library.rs`, `launch.rs`, `steam.rs`, `epic.rs`, `xbox.rs`, `game_pass.rs`, `metadata.rs`, `workspace.rs`: retained native domains and their fixture tests.
 
 The default Cargo feature set tests the Rust core without GTK/WebKit. `bun run dev` and `bun run build` enable the desktop feature through the Tauri configuration. No local HTTP server is required in the installed app. Docker hosting and synchronization are future work, not an embedded desktop web server.
 
@@ -26,7 +26,7 @@ The data directory remains `ProjectDirs::from("", "", "TheLauncher")`. Existing 
 
 Edits validate and save an atomic replacement before publishing state. A lifetime OS file lock prevents competing app instances. Invalid/newer libraries stop startup instead of resetting the collection. Launching uses typed targets and argument vectors, without shell interpolation or elevation. Success means dispatch accepted, not proof a game started; closing the app leaves games running.
 
-Imports merge by store identity and preserve custom titles, favorites, hidden flags and artwork. Network/scanning/image work runs off the UI thread. Metadata uses request-time baselines to preserve edits made during fetches. Account and artwork API keys are session inputs, never persisted.
+Imports merge by store identity and preserve custom titles, favorites, hidden flags and artwork. Network/scanning/image work runs off the UI thread. Metadata uses request-time baselines to preserve edits made during fetches. Account and artwork API keys are session inputs, never persisted. Epic reads local client metadata. Xbox purchase sync uses an in-memory device-code session and saves only imported game data. Game Pass uses cached public plan catalogs. The Windows interface opens the saved library before background store refreshes.
 
 Artwork is read through bounded Rust decoding and returned as PNG thumbnails, not unrestricted filesystem URLs. Missing artwork has deterministic generated covers. Only nearby covers are requested; list/grid/shelf screens progressively render entries. Browsing, filtering, and selection stay local and usable offline.
 

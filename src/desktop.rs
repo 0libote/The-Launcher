@@ -19,7 +19,7 @@
 //!   appear in errors or files.
 
 use crate::{
-    epic,
+    epic, game_pass,
     launch::{self},
     library::{Game, Library, Target, validate_game},
     metadata::{self, ImageKind},
@@ -289,7 +289,7 @@ pub fn save_editor_game(
                     .map(|p| p.to_string_lossy())
                     .as_deref(),
             )?,
-            target if *target == next.games[index].target => {
+            _ if next.index_of(&edited.handle()) == Some(index) => {
                 rename_game(&mut next, handle, &edited.name)?
             }
             _ => bail!("Store launch targets cannot be changed"),
@@ -613,10 +613,22 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
         }
     }
     for game in &imported.games {
-        let handle = format!("epic:{}", game.app_name.to_lowercase());
+        let installed = game.install_location.is_some();
+        let handle = format!("epic:{}", game.app_name.to_ascii_lowercase());
         if let Some(existing) = library.games.iter_mut().find(|g| g.handle() == handle) {
-            if imported.warnings.is_empty() {
-                existing.installed = Some(true);
+            if installed || imported.warnings.is_empty() {
+                existing.installed = Some(installed);
+            }
+            if let Target::Epic {
+                catalog_namespace,
+                catalog_item_id,
+                ..
+            } = &mut existing.target
+                && !game.catalog_namespace.is_empty()
+                && !game.catalog_item_id.is_empty()
+            {
+                catalog_namespace.clone_from(&game.catalog_namespace);
+                catalog_item_id.clone_from(&game.catalog_item_id);
             }
             continue;
         }
@@ -631,6 +643,61 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
             favorite: false,
             last_launched: None,
             cover: None,
+            installed: Some(installed),
+            hidden: false,
+        })?;
+        added += 1;
+    }
+    Ok(added)
+}
+
+pub fn merge_xbox_import(library: &mut Library, imported: &xbox::ImportResult) -> Result<usize> {
+    let mut added = 0;
+    if imported.warnings.is_empty() {
+        for game in &mut library.games {
+            if matches!(game.target, Target::Xbox { .. } | Target::XboxStore { .. }) {
+                game.installed = Some(false);
+            }
+        }
+    }
+    for game in &imported.games {
+        let package_match =
+            library.index_of(&format!("xbox:{}", game.package_id.to_ascii_lowercase()));
+        let existing = match (&game.product_id, package_match) {
+            (Some(id), package_match) => library
+                .index_of(&format!("xbox-store:{id}"))
+                .or(package_match
+                    .filter(|index| matches!(library.games[*index].target, Target::Xbox { .. }))),
+            (None, Some(index)) => Some(index),
+            (None, None) => {
+                let family = xbox::package_family(&game.package_id).to_ascii_lowercase();
+                library.games.iter().position(|existing| {
+                    matches!(&existing.target, Target::XboxStore { package_families, .. } if package_families.contains(&family))
+                })
+            }
+        };
+        if let Some(index) = existing {
+            let existing = &mut library.games[index];
+            match &mut existing.target {
+                Target::XboxStore { package_id, .. } => *package_id = Some(game.package_id.clone()),
+                Target::Xbox { product_id, .. } if game.product_id.is_some() => {
+                    product_id.clone_from(&game.product_id)
+                }
+                _ => {}
+            }
+            existing.installed = Some(true);
+            continue;
+        }
+        library.add(Game {
+            metadata: Default::default(),
+            name: game.name.clone(),
+            target: Target::Xbox {
+                package_id: game.package_id.clone(),
+                product_id: game.product_id.clone(),
+            },
+            favorite: false,
+            last_launched: None,
+            cover: None,
             installed: Some(true),
             hidden: false,
         })?;
@@ -639,35 +706,102 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
     Ok(added)
 }
 
-/// Fold an Xbox scan into the library. Matching is case-insensitive on the
-/// package moniker for the same reason as Epic.
-pub fn merge_xbox_import(library: &mut Library, imported: &xbox::ImportResult) -> Result<usize> {
-    let mut added = 0;
-    if imported.warnings.is_empty() {
-        for game in &mut library.games {
-            if matches!(game.target, Target::Xbox { .. }) {
-                game.installed = Some(false);
-            }
+pub fn merge_game_pass(library: &mut Library, mut catalog: game_pass::Catalog) -> Result<usize> {
+    let added = upsert_xbox_store_products(library, catalog.games)?;
+    for game in &mut library.games {
+        if let Target::XboxStore {
+            product_id,
+            game_pass,
+            game_pass_plans,
+            ..
+        } = &mut game.target
+        {
+            let id = product_id.to_ascii_uppercase();
+            *game_pass = catalog.ids.contains(&id);
+            *game_pass_plans = catalog.plans.remove(&id).unwrap_or_default();
         }
     }
-    for game in &imported.games {
-        let handle = format!("xbox:{}", game.package_id.to_lowercase());
-        if let Some(existing) = library.games.iter_mut().find(|g| g.handle() == handle) {
-            if imported.warnings.is_empty() {
-                existing.installed = Some(true);
+    Ok(added)
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn merge_xbox_purchases(library: &mut Library, products: Vec<game_pass::Product>) -> Result<usize> {
+    let owned: std::collections::HashSet<_> =
+        products.iter().map(|product| product.id.clone()).collect();
+    let added = upsert_xbox_store_products(library, products)?;
+    for game in &mut library.games {
+        if let Target::XboxStore {
+            product_id,
+            account_owned,
+            ..
+        } = &mut game.target
+        {
+            *account_owned = owned.contains(&product_id.to_ascii_uppercase());
+        }
+    }
+    Ok(added)
+}
+
+fn upsert_xbox_store_products(
+    library: &mut Library,
+    products: Vec<game_pass::Product>,
+) -> Result<usize> {
+    let mut added = 0;
+    for product in products {
+        let handle = format!("xbox-store:{}", product.id);
+        if let Some(index) = library.index_of(&handle) {
+            if let Target::XboxStore {
+                package_families, ..
+            } = &mut library.games[index].target
+            {
+                package_families.extend(product.package_families);
+                package_families.sort_unstable();
+                package_families.dedup();
             }
+            continue;
+        }
+        if let Some(game) = library
+            .games
+            .iter_mut()
+            .find(|existing| match &existing.target {
+                Target::Xbox {
+                    product_id: Some(id),
+                    ..
+                } => id.eq_ignore_ascii_case(&product.id),
+                Target::Xbox { package_id, .. } => product
+                    .package_families
+                    .contains(&xbox::package_family(package_id).to_ascii_lowercase()),
+                _ => false,
+            })
+        {
+            let Target::Xbox { package_id, .. } = &game.target else {
+                unreachable!()
+            };
+            game.target = Target::XboxStore {
+                product_id: product.id,
+                package_id: Some(package_id.clone()),
+                package_families: product.package_families,
+                game_pass: false,
+                account_owned: false,
+                game_pass_plans: Vec::new(),
+            };
             continue;
         }
         library.add(Game {
             metadata: Default::default(),
-            name: game.name.clone(),
-            target: Target::Xbox {
-                package_id: game.package_id.clone(),
+            name: product.name,
+            target: Target::XboxStore {
+                product_id: product.id,
+                package_id: None,
+                package_families: product.package_families,
+                game_pass: false,
+                account_owned: false,
+                game_pass_plans: Vec::new(),
             },
             favorite: false,
             last_launched: None,
             cover: None,
-            installed: Some(true),
+            installed: Some(false),
             hidden: false,
         })?;
         added += 1;
@@ -1097,6 +1231,209 @@ mod tests {
     }
 
     #[test]
+    fn game_pass_matches_local_games_and_retains_edits_when_availability_changes() {
+        let product_id = "9P8LR42PTRGJ";
+        let installed = xbox::parse_appx(
+            r#"{
+            "Name":"Local title",
+            "PackageFamilyName":"Example_pc",
+            "app_user_model_id":"Example_pc!Game"
+        }"#,
+        );
+        let catalog = || game_pass::Catalog {
+            plans: Default::default(),
+            ids: [product_id.into()].into_iter().collect(),
+            games: vec![game_pass::Product {
+                id: product_id.into(),
+                name: "Catalog title".into(),
+                package_families: vec!["example_pc".into()],
+            }],
+        };
+        let mut library = Library::default();
+        merge_xbox_import(&mut library, &installed).unwrap();
+        library.games[0].name = "Custom title".into();
+        library.games[0].favorite = true;
+        library.games[0].last_launched = Some(42);
+        assert_eq!(merge_game_pass(&mut library, catalog()).unwrap(), 0);
+        assert_eq!(library.games.len(), 1);
+        assert_eq!(library.games[0].name, "Custom title");
+        assert_eq!(library.games[0].installed, Some(true));
+        let handle = library.games[0].handle();
+        assert_eq!(library.index_of("xbox:example_pc!game"), Some(0));
+
+        merge_xbox_import(&mut library, &xbox::ImportResult::default()).unwrap();
+        assert_eq!(library.games[0].installed, Some(false));
+        assert_eq!(merge_xbox_import(&mut library, &installed).unwrap(), 0);
+        assert_eq!(library.games[0].installed, Some(true));
+
+        merge_game_pass(
+            &mut library,
+            game_pass::Catalog {
+                plans: Default::default(),
+                ids: ["9NNM7PKZN3JF".into()].into_iter().collect(),
+                games: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            library.games[0].target,
+            Target::XboxStore {
+                game_pass: false,
+                ..
+            }
+        ));
+        assert!(library.games[0].favorite);
+        assert_eq!(library.games[0].last_launched, Some(42));
+        assert_eq!(library.games[0].handle(), handle);
+        assert_eq!(library.games.len(), 1);
+
+        let mut fresh = Library::default();
+        merge_game_pass(&mut fresh, catalog()).unwrap();
+        assert_eq!(fresh.games[0].installed, Some(false));
+        assert_eq!(merge_xbox_import(&mut fresh, &installed).unwrap(), 0);
+        assert_eq!(fresh.games[0].installed, Some(true));
+        assert_eq!(fresh.games[0].handle(), handle);
+    }
+
+    #[test]
+    fn account_purchases_stay_visible_independent_of_game_pass_and_keep_metadata() {
+        let mut library = Library::default();
+        let product = || game_pass::Product {
+            id: "9P8LR42PTRGJ".into(),
+            name: "Example".into(),
+            package_families: vec!["example_pc".into()],
+        };
+        merge_xbox_purchases(&mut library, vec![product()]).unwrap();
+        let game = &mut library.games[0];
+        assert_eq!(game.installed, Some(false));
+        game.favorite = true;
+        game.name = "My Example".into();
+        merge_game_pass(
+            &mut library,
+            game_pass::Catalog {
+                ids: ["9P8LR42PTRGJ".into()].into_iter().collect(),
+                games: vec![product()],
+                plans: Default::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(library.games.len(), 1);
+        assert!(matches!(
+            library.games[0].target,
+            Target::XboxStore {
+                account_owned: true,
+                game_pass: true,
+                ..
+            }
+        ));
+        merge_xbox_purchases(&mut library, Vec::new()).unwrap();
+        assert!(matches!(
+            library.games[0].target,
+            Target::XboxStore {
+                account_owned: false,
+                game_pass: true,
+                ..
+            }
+        ));
+        assert!(library.games[0].favorite);
+        assert_eq!(library.games[0].name, "My Example");
+    }
+
+    #[test]
+    fn game_pass_refresh_updates_plan_membership_without_replacing_saved_games() {
+        let id = "9P8LR42PTRGJ";
+        let mut library = Library::default();
+        merge_game_pass(
+            &mut library,
+            game_pass::Catalog {
+                plans: [(
+                    id.into(),
+                    vec![game_pass::Plan::Pc, game_pass::Plan::Ultimate],
+                )]
+                .into_iter()
+                .collect(),
+                ids: [id.into()].into_iter().collect(),
+                games: vec![game_pass::Product {
+                    id: id.into(),
+                    name: "Catalog title".into(),
+                    package_families: vec!["example_pc".into()],
+                }],
+            },
+        )
+        .unwrap();
+        library.games[0].name = "Custom title".into();
+
+        assert_eq!(
+            merge_game_pass(
+                &mut library,
+                game_pass::Catalog {
+                    plans: [(id.into(), vec![game_pass::Plan::Ultimate])]
+                        .into_iter()
+                        .collect(),
+                    ids: [id.into()].into_iter().collect(),
+                    games: Vec::new(),
+                }
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(library.games[0].name, "Custom title");
+        assert!(matches!(&library.games[0].target, Target::XboxStore {
+            game_pass: true, game_pass_plans, ..
+        } if game_pass_plans == &[game_pass::Plan::Ultimate]));
+    }
+
+    #[test]
+    fn xbox_store_id_distinguishes_catalog_editions_that_share_one_package() {
+        let id = "9P8LR42PTRGJ";
+        let other_edition = "9NNM7PKZN3JF";
+        let scan = xbox::ImportResult {
+            games: vec![xbox::XboxGame {
+                name: "Local title".into(),
+                package_id: "Example_PC!Game".into(),
+                product_id: Some(id.into()),
+                install_location: None,
+            }],
+            warnings: vec![],
+        };
+        let catalog = || game_pass::Catalog {
+            plans: Default::default(),
+            ids: [other_edition.into(), id.into()].into_iter().collect(),
+            games: [other_edition, id]
+                .into_iter()
+                .map(|id| game_pass::Product {
+                    id: id.into(),
+                    name: id.into(),
+                    package_families: vec!["example_pc".into()],
+                })
+                .collect(),
+        };
+
+        for catalog_first in [true, false] {
+            let mut library = Library::default();
+            if catalog_first {
+                merge_game_pass(&mut library, catalog()).unwrap();
+                merge_xbox_import(&mut library, &scan).unwrap();
+            } else {
+                merge_xbox_import(&mut library, &scan).unwrap();
+                merge_game_pass(&mut library, catalog()).unwrap();
+            }
+            assert_eq!(library.games.len(), 2);
+            assert_eq!(
+                library.games[library.index_of(&format!("xbox-store:{id}")).unwrap()].installed,
+                Some(true)
+            );
+            assert_eq!(
+                library.games[library
+                    .index_of(&format!("xbox-store:{other_edition}"))
+                    .unwrap()]
+                .installed,
+                Some(false)
+            );
+        }
+    }
+
+    #[test]
     fn epic_merge_matches_case_insensitively() {
         let mut library = Library::default();
         library
@@ -1119,7 +1456,7 @@ mod tests {
             games: vec![epic::EpicGame {
                 app_name: "FORTNITE".into(),
                 display_name: "Fortnite".into(),
-                install_location: PathBuf::from("/games/fn"),
+                install_location: Some(PathBuf::from("/games/fn")),
                 catalog_namespace: "fn".into(),
                 catalog_item_id: "abc".into(),
             }],
@@ -1254,6 +1591,7 @@ mod bridge {
     use super::*;
     use crate::launch::LaunchPlan;
     use std::{
+        fs,
         path::Path,
         sync::Mutex,
         time::{SystemTime, UNIX_EPOCH},
@@ -1303,6 +1641,8 @@ mod bridge {
         inner: Mutex<StateInner>,
         write_gate: tauri::async_runtime::Mutex<()>,
         thumb_cache: Mutex<ThumbCache>,
+        xbox_sign_in:
+            tauri::async_runtime::Mutex<Option<std::sync::Arc<crate::xbox_account::SignIn>>>,
     }
 
     /// Load persisted state at startup. A damaged or future `library.json`
@@ -1336,6 +1676,7 @@ mod bridge {
             paths,
             write_gate: tauri::async_runtime::Mutex::new(()),
             thumb_cache: Mutex::new(ThumbCache::new(256)),
+            xbox_sign_in: tauri::async_runtime::Mutex::new(None),
             inner: Mutex::new(StateInner {
                 library,
                 workspace,
@@ -1653,20 +1994,19 @@ mod bridge {
                 .map_err(|_| "Application state is unavailable".to_string())?;
             inner
                 .library
-                .games
-                .iter()
-                .find(|game| game.handle() == handle)
-                .cloned()
+                .index_of(&handle)
+                .map(|index| inner.library.games[index].clone())
                 .context("That game is no longer in the library")
                 .map_err(fail)?
         };
-        let installation =
-            matches!(game.target, Target::Steam { .. }) && game.installed == Some(false);
+        let installation = launch::is_install(&game);
         let dispatched = tauri::async_runtime::spawn_blocking(move || -> Result<String> {
             let plan = launch::plan(&game)?;
             let label = match &plan {
                 LaunchPlan::Executable { path, .. } => path.to_string_lossy().into_owned(),
-                LaunchPlan::Steam(uri) | LaunchPlan::Epic(uri) => uri.clone(),
+                LaunchPlan::Steam(uri) | LaunchPlan::Epic(uri) | LaunchPlan::XboxStore(uri) => {
+                    uri.clone()
+                }
                 LaunchPlan::Xbox(moniker) => moniker.clone(),
             };
             // Reap executable children on a detached thread so the launcher
@@ -1758,29 +2098,22 @@ mod bridge {
             .await
             .map_err(|error| format!("Background task failed: {error}"))?
             .map_err(fail)?;
+        if imported.games.is_empty() && !imported.warnings.is_empty() {
+            let total = snapshot(&state)?.0.games.len();
+            return Ok(ImportReport {
+                added: 0,
+                warnings: imported.warnings,
+                total,
+            });
+        }
         let warnings = imported.warnings.clone();
-        let _write = state.write_gate.lock().await;
-        let (snapshot, paths) = snapshot(&state)?;
         let (next, added) =
-            tauri::async_runtime::spawn_blocking(move || -> Result<(Library, usize)> {
-                let mut next = snapshot;
-                let added = merge_epic_import(&mut next, &imported)?;
-                next.save(&paths.library)?;
-                Ok((next, added))
-            })
-            .await
-            .map_err(|error| format!("Background task failed: {error}"))?
-            .map_err(fail)?;
-        let total = next.games.len();
-        state
-            .inner
-            .lock()
-            .map_err(|_| "Application state is unavailable".to_string())?
-            .library = next;
+            persist_library_result(&state, move |library| merge_epic_import(library, &imported))
+                .await?;
         Ok(ImportReport {
             added,
             warnings,
-            total,
+            total: next.games.len(),
         })
     }
 
@@ -1798,29 +2131,157 @@ mod bridge {
             .map_err(|error| format!("Background task failed: {error}"))?
             .map_err(fail)?;
         let warnings = imported.warnings.clone();
-        let _write = state.write_gate.lock().await;
-        let (snapshot, paths) = snapshot(&state)?;
         let (next, added) =
-            tauri::async_runtime::spawn_blocking(move || -> Result<(Library, usize)> {
-                let mut next = snapshot;
-                let added = merge_xbox_import(&mut next, &imported)?;
-                next.save(&paths.library)?;
-                Ok((next, added))
-            })
-            .await
-            .map_err(|error| format!("Background task failed: {error}"))?
-            .map_err(fail)?;
-        let total = next.games.len();
-        state
-            .inner
-            .lock()
-            .map_err(|_| "Application state is unavailable".to_string())?
-            .library = next;
+            persist_library_result(&state, move |library| merge_xbox_import(library, &imported))
+                .await?;
         Ok(ImportReport {
             added,
             warnings,
-            total,
+            total: next.games.len(),
         })
+    }
+
+    #[tauri::command]
+    pub async fn xbox_owned_begin(state: State<'_, AppState>) -> Result<String, String> {
+        let mut current = state.xbox_sign_in.lock().await;
+        if current.is_some() {
+            return Err("An Xbox sign-in is already in progress".into());
+        }
+        let sign_in = tauri::async_runtime::spawn_blocking(|| -> Result<_> {
+            let sign_in = crate::xbox_account::SignIn::start()?;
+            open::that_detached(format!(
+                "https://www.microsoft.com/link?otc={}",
+                sign_in.user_code()
+            ))
+            .context("Cannot open Microsoft sign-in")?;
+            Ok(sign_in)
+        })
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+        let code = sign_in.user_code().to_owned();
+        *current = Some(std::sync::Arc::new(sign_in));
+        Ok(code)
+    }
+
+    #[tauri::command]
+    pub async fn xbox_owned_cancel(state: State<'_, AppState>) -> Result<(), String> {
+        if let Some(sign_in) = state.xbox_sign_in.lock().await.take() {
+            sign_in.cancel();
+        }
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn xbox_owned_finish(
+        state: State<'_, AppState>,
+        code: String,
+        market: String,
+        language: String,
+    ) -> Result<usize, String> {
+        let sign_in = state
+            .xbox_sign_in
+            .lock()
+            .await
+            .as_ref()
+            .filter(|sign_in| sign_in.user_code() == code)
+            .cloned()
+            .ok_or_else(|| "Start Xbox sign-in again".to_owned())?;
+        let pending = sign_in.clone();
+        let imported = tauri::async_runtime::spawn_blocking(move || {
+            let market = game_pass::market_from_system(market);
+            pending.import(&market, &language)
+        })
+        .await;
+        let mut current = state.xbox_sign_in.lock().await;
+        if !current
+            .as_ref()
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &sign_in))
+        {
+            return Err("Xbox sign-in cancelled".into());
+        }
+        *current = None;
+        let products = imported.map_err(fail)?.map_err(fail)?;
+        let count = products.len();
+        persist_library_result(&state, move |library| {
+            merge_xbox_purchases(library, products)
+        })
+        .await?;
+        Ok(count)
+    }
+
+    #[tauri::command]
+    pub async fn import_game_pass(
+        state: State<'_, AppState>,
+        market: String,
+        language: String,
+        force: bool,
+    ) -> Result<bool, String> {
+        let cache_file = state.paths.data_dir.join("game-pass-plan-catalog.txt");
+        let known_products: std::collections::HashSet<_> = state
+            .inner
+            .lock()
+            .map_err(fail)?
+            .library
+            .games
+            .iter()
+            .filter_map(|game| match &game.target {
+                Target::XboxStore { product_id, .. } => Some(product_id.to_ascii_uppercase()),
+                _ => None,
+            })
+            .collect();
+        let cache_path = cache_file.clone();
+        let fetched = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+            let market = game_pass::market_from_system(market);
+            let cache_key = format!("{market}/{language}");
+            let same_market =
+                !force && fs::read_to_string(&cache_path).is_ok_and(|value| value == cache_key);
+            if same_market
+                && !known_products.is_empty()
+                && fs::metadata(&cache_path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age < std::time::Duration::from_secs(24 * 60 * 60))
+            {
+                return Ok(None);
+            }
+            let known_products = if same_market {
+                known_products
+            } else {
+                Default::default()
+            };
+            game_pass::fetch(&market, &language, &known_products)
+                .map(|catalog| Some((catalog, cache_key)))
+        })
+        .await
+        .map_err(|error| format!("Background task failed: {error}"))?
+        .map_err(fail)?;
+        let Some((catalog, cache_key)) = fetched else {
+            return Ok(false);
+        };
+        persist_library_result(&state, move |library| merge_game_pass(library, catalog)).await?;
+        if let Err(error) =
+            tauri::async_runtime::spawn_blocking(move || fs::write(cache_file, cache_key))
+                .await
+                .map_err(fail)?
+        {
+            eprintln!("Cannot update Game Pass refresh time: {error}");
+        }
+        Ok(true)
+    }
+
+    #[tauri::command]
+    pub async fn open_store_library(store: String) -> Result<(), String> {
+        let uri = match store.as_str() {
+            "Epic" => "com.epicgames.launcher://store/library",
+            "Xbox" => "ms-windows-store://mylibrary",
+            _ => return Err("Unknown store library".into()),
+        };
+        tauri::async_runtime::spawn_blocking(move || open::that_detached(uri))
+            .await
+            .map_err(fail)?
+            .map_err(|error| format!("Cannot open the {store} library: {error}"))
     }
 
     // --- Metadata ---

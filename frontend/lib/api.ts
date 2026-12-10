@@ -11,6 +11,8 @@ import {
 import { fixtureGames } from './fixtures';
 export const desktop =
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export const windowsDesktop =
+  desktop && navigator.userAgent.includes('Windows');
 export const demo =
   !desktop && new URLSearchParams(location.search).has('demo');
 export interface Snapshot {
@@ -30,6 +32,8 @@ function handle(target: Target): string {
       return `epic:${asciiLower(target.app_name)}`;
     case 'xbox':
       return `xbox:${asciiLower(target.package_id)}`;
+    case 'xbox_store':
+      return `xbox-store:${target.product_id.toUpperCase()}`;
     case 'executable':
       return `exe:${navigator.userAgent.includes('Windows') ? asciiLower(target.path) : target.path}`;
   }
@@ -69,6 +73,32 @@ export async function command<T = unknown>(
       };
       break;
     }
+    case 'get_library':
+      result = { schema_version: 1, games: await native('library_load') };
+      break;
+    case 'refresh_game_pass': {
+      const locale = new Intl.Locale(navigator.language || 'en-US');
+      result = await native('import_game_pass', {
+        market: locale.maximize().region ?? 'US',
+        language: locale.baseName,
+        force: args.force ?? false,
+      });
+      break;
+    }
+    case 'xbox_owned_finish': {
+      const locale = new Intl.Locale(navigator.language || 'en-US');
+      result = await native(name, {
+        code: args.code,
+        market: locale.maximize().region ?? 'US',
+        language: locale.baseName,
+      });
+      break;
+    }
+    case 'xbox_owned_begin':
+    case 'xbox_owned_cancel':
+    case 'open_store_library':
+      result = await native(name, args);
+      break;
     case 'save_game':
       result = await native('library_save_game', {
         game: args.game,
