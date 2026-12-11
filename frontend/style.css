@@ -901,6 +901,9 @@ main {
   max-width: 100%;
 }
 .game-source {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   color: var(--faint);
   font-size: 12px;
 }
@@ -949,6 +952,10 @@ html[data-theme='dark'] .card-actions .card-play {
   opacity: 1;
 }
 .installation {
+  max-width: calc(100% - 52px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   position: absolute;
   left: 8px;
   top: 8px;
@@ -1065,6 +1072,7 @@ html[data-theme='dark'] .is-favorite {
   flex: 1;
 }
 .list-view .installation {
+  max-width: 25%;
   position: static;
   font-size: 11px;
   min-width: 70px;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Game } from '../lib/model';
-  import { gameAction, lastPlayed, source } from '../lib/model';
+  import { gameAction, isLaunchable, lastPlayed, source } from '../lib/model';
   import ArtworkImage from './ArtworkImage.svelte';
   import Cover from './Cover.svelte';
   import Button from './ui/button.svelte';
@@ -78,8 +78,13 @@
         </div>{/if}
     </div>
   </div>
-  <Button class="play-button" disabled={busy} onclick={play}
-    ><Icon name={action.icon} />{action.label}</Button
+  <Button
+    class="play-button"
+    disabled={busy || !isLaunchable(game)}
+    title={isLaunchable(game)
+      ? action.label
+      : 'Physical copies cannot be launched'}
+    onclick={play}><Icon name={action.icon} />{action.label}</Button
   >
   <div class="detail-columns">
     <div class="detail-main">
@@ -96,6 +101,16 @@
     <div class="detail-side">
       <h3 class="detail-section">Information</h3>
       <dl class="detail-stats">
+        {#if game.target.kind === 'physical'}
+          <div>
+            <dt>Platform</dt>
+            <dd>{game.target.platform}</dd>
+          </div>
+          <div>
+            <dt>Format</dt>
+            <dd>{game.target.format}</dd>
+          </div>
+        {/if}
         <div>
           <dt>Last played</dt>
           <dd>{lastPlayed(game.last_launched)}</dd>
@@ -103,11 +118,13 @@
         <div>
           <dt>Availability</dt>
           <dd>
-            {game.installed === true
-              ? 'Installed'
-              : game.installed === false
-                ? 'Not installed'
-                : 'Not checked'}
+            {game.target.kind === 'physical'
+              ? 'Physical copy'
+              : game.installed === true
+                ? 'Installed'
+                : game.installed === false
+                  ? 'Not installed'
+                  : 'Not checked'}
           </dd>
         </div>
         {#if game.metadata.critic_score !== null}<div>
@@ -160,7 +177,7 @@
       ><Icon name="eye" />{game.hidden
         ? 'Restore to library'
         : 'Hide from library'}</Button
-    >{#if game.target.kind === 'executable'}<Button
+    >{#if game.target.kind === 'executable' || game.target.kind === 'physical'}<Button
         variant="danger"
         onclick={remove}>Remove from library</Button
       >{/if}

@@ -62,3 +62,10 @@ For production measurements, first run `bun run build:web`, then `bunx vite prev
 ## Commit identity
 
 Always commit as `0libote <79215282+0libote@users.noreply.github.com>`. Check both Git config fields before the first commit in a fresh environment and stop if either differs. Never commit as T3 Code or `t3@t3code.local`.
+
+### Library regression checks on Windows
+
+- Resize, maximize and reopen the launcher. Restore the normal window on a smaller display. Check a sorted collection scrolled beyond the first 80 cards.
+- Check a shared title on two stores. Switch copies and confirm that Play or Install goes to the chosen store. Finish an installation, refresh and verify the counts.
+- Add two physical copies of one title. Rename one, export and restore, then verify their individual formats and the absence of a launch action.
+- Fill missing covers with a mix of manually selected, hidden and unmatched entries. Confirm cleanup preserves referenced images, including hidden games and logos. Use a disposable library for cleanup tests.

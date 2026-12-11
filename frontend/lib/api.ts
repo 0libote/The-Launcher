@@ -1,3 +1,4 @@
+import { LogicalSize } from '@tauri-apps/api/dpi';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -34,6 +35,8 @@ function handle(target: Target): string {
       return `xbox:${asciiLower(target.package_id)}`;
     case 'xbox_store':
       return `xbox-store:${target.product_id.toUpperCase()}`;
+    case 'physical':
+      return `physical:${asciiLower(target.id)}`;
     case 'executable':
       return `exe:${navigator.userAgent.includes('Windows') ? asciiLower(target.path) : target.path}`;
   }
@@ -184,6 +187,7 @@ export async function command<T = unknown>(
           handle: id,
           app_id: appId,
           replace: args.replace ?? false,
+          covers_only: args.coversOnly ?? false,
           api_key: args.key || null,
         },
       });
@@ -247,6 +251,9 @@ export async function command<T = unknown>(
       result = path ? await native('backup_import', { path }) : null;
       break;
     }
+    case 'clean_artwork_cache':
+      result = await native('artwork_cleanup');
+      break;
     default:
       throw new Error(`Unknown desktop action: ${name}`);
   }
@@ -295,4 +302,37 @@ export function demoSnapshot(): Snapshot {
     settings: defaultSettings(),
     data_path: 'Browser demo — separate from your library',
   };
+}
+
+export async function restoreWindowSize() {
+  if (!desktop) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem('launcher-window') ?? 'null');
+    if (!saved) return;
+    const win = getCurrentWindow();
+    if (Number.isFinite(saved.width) && Number.isFinite(saved.height)) {
+      await win.setSize(
+        new LogicalSize(
+          Math.max(760, Math.min(screen.availWidth, saved.width)),
+          Math.max(560, Math.min(screen.availHeight, saved.height)),
+        ),
+      );
+    }
+    if (saved.maximized === true) await win.maximize();
+  } catch {
+    // Window preferences must never block library startup.
+  }
+}
+
+export function rememberWindowSize(maximized: boolean) {
+  if (!desktop || window.innerWidth < 760 || window.innerHeight < 560) return;
+  try {
+    const key = 'launcher-window';
+    const size = maximized
+      ? JSON.parse(localStorage.getItem(key) ?? '{}')
+      : { width: window.innerWidth, height: window.innerHeight };
+    localStorage.setItem(key, JSON.stringify({ ...size, maximized }));
+  } catch {
+    // Storage may be unavailable.
+  }
 }

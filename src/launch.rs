@@ -65,7 +65,11 @@ pub fn xbox_shell_moniker(package_id: &str) -> Result<String> {
 }
 
 pub fn is_install(game: &Game) -> bool {
-    game.installed == Some(false) && !matches!(game.target, Target::Executable { .. })
+    game.installed == Some(false)
+        && !matches!(
+            game.target,
+            Target::Executable { .. } | Target::Physical { .. }
+        )
 }
 
 pub fn plan(game: &Game) -> Result<LaunchPlan> {
@@ -151,6 +155,9 @@ pub fn plan(game: &Game) -> Result<LaunchPlan> {
                 arguments: arguments.clone(),
                 directory,
             })
+        }
+        Target::Physical { .. } => {
+            bail!("Physical copies cannot be launched; find the cartridge or disc on your shelf");
         }
     }
 }
@@ -404,5 +411,42 @@ mod tests {
                 directory: dir.path().into()
             }
         );
+    }
+
+    #[test]
+    fn physical_copies_never_plan_or_install() {
+        let game: Game = serde_json::from_value(json!({
+            "name": "Physical game",
+            "target": {
+                "kind": "physical",
+                "id": "abc-123",
+                "platform": "Super Nintendo",
+                "format": "Cartridge",
+            },
+        }))
+        .expect("fixture physical game");
+        assert!(!game.launchable());
+        assert!(
+            !is_install(&game),
+            "installed=false never means install flow"
+        );
+        let installed: Game = serde_json::from_value(json!({
+            "name": "Physical game",
+            "target": {
+                "kind": "physical",
+                "id": "abc-123",
+                "platform": "Super Nintendo",
+                "format": "Cartridge",
+            },
+            "installed": false,
+        }))
+        .unwrap();
+        assert!(!is_install(&installed));
+        let error = plan(&game).unwrap_err().to_string();
+        assert!(
+            error.contains("Physical copies cannot be launched"),
+            "{error}"
+        );
+        assert!(launch(&game).is_err());
     }
 }

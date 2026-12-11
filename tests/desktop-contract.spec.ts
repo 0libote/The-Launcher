@@ -7,6 +7,8 @@ test('desktop screens send supported commands and apply returned library state',
   page,
 }) => {
   const games = fixtureGames(2);
+  // A cover-less Steam entry gives the bulk cover fill real work to do.
+  games[1].cover = null;
   await page.addInitScript(
     ({ games, workspace, settings }) => {
       const state = { games, workspace, settings };
@@ -33,7 +35,13 @@ test('desktop screens send supported commands and apply returned library state',
               return structuredClone(state.games[0]);
             case 'metadata_search':
               return [{ app_id: 620, name: 'Matching game' }];
+            case 'artwork_thumbnail':
+              return null;
             case 'metadata_fetch':
+              if (args.input.covers_only) {
+                state.games[1].cover = 'filled.png';
+                return { game: structuredClone(state.games[1]), warnings: [] };
+              }
               if ((window as any).__holdFetch)
                 return new Promise((resolve) => {
                   (window as any).__releaseFetch = () =>
@@ -57,6 +65,8 @@ test('desktop screens send supported commands and apply returned library state',
             case 'settings_save':
               state.settings = args.settings;
               return structuredClone(state.settings);
+            case 'artwork_cleanup':
+              return { removed: 2, errors: [] };
             default:
               throw new Error(`Unexpected native command: ${name}`);
           }
@@ -127,6 +137,26 @@ test('desktop screens send supported commands and apply returned library state',
   await expect(page.getByLabel('Game name', { exact: true })).toHaveValue(
     'Unfinished new game',
   );
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  // Bulk cover fill fetches only the cover-less Steam entry, cover-only.
+  await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+  await page.getByRole('tab', { name: 'Metadata' }).click();
+  await page.getByRole('button', { name: 'Fill missing covers' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('status')).toContainText(
+    'Filled 1 missing cover',
+  );
+  await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library & backups' }).click();
+  await page
+    .getByRole('button', { name: 'Clean unused artwork cache' })
+    .click();
+  await page.getByRole('button', { name: 'Remove unused artwork' }).click();
+  await expect(page.getByRole('dialog').getByRole('status')).toContainText(
+    'Removed 2 unused artwork files',
+  );
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   const calls = (await page.evaluate(() => (window as any).__calls)) as {
     name: string;
     args: Record<string, any>;
@@ -150,6 +180,17 @@ test('desktop screens send supported commands and apply returned library state',
   expect(calls.find((call) => call.name === 'game_launch')?.args.handle).toBe(
     'exe:/demo/terraria',
   );
+  const coverFills = calls.filter(
+    (call) => call.name === 'metadata_fetch' && call.args.input.covers_only,
+  );
+  expect(coverFills).toHaveLength(1);
+  expect(coverFills[0].args.input).toMatchObject({
+    handle: 'steam:620',
+    app_id: 620,
+    replace: false,
+    covers_only: true,
+  });
+  expect(calls.find((call) => call.name === 'artwork_cleanup')).toBeTruthy();
 });
 
 test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', async ({
@@ -296,6 +337,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
   await expect(
     page.getByText('Installation opened in the store'),
   ).toBeVisible();
+  await expect(page.getByText(/Checking for installation/)).toBeVisible();
   await page.clock.runFor(16_000);
   await expect(
     page.getByRole('button', { name: 'Install with Xbox' }),
@@ -305,6 +347,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
   );
   await page.clock.runFor(16_000);
   await expect(page.getByRole('button', { name: 'Play game' })).toBeVisible();
+  await expect(page.getByText(/Checking for installation/)).toHaveCount(0);
   await page.getByRole('button', { name: 'Close dialog' }).click();
   await page
     .getByRole('navigation', { name: 'Platforms' })

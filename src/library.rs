@@ -39,6 +39,14 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         game_pass_plans: Vec<crate::game_pass::Plan>,
     },
+    /// A non-launchable owned copy (physical cartridge/disc, retro tape).
+    /// Identity is the stable catalogue `id`, never the display name, so
+    /// renames and platform corrections keep the same handle.
+    Physical {
+        id: String,
+        platform: String,
+        format: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -73,6 +81,9 @@ impl Game {
             Target::XboxStore { product_id, .. } => {
                 format!("xbox-store:{}", product_id.to_ascii_uppercase())
             }
+            Target::Physical { id, .. } => {
+                format!("physical:{}", id.to_ascii_lowercase())
+            }
             Target::Executable { path, .. } => {
                 let text = path.to_string_lossy();
                 if cfg!(windows) {
@@ -90,12 +101,23 @@ impl Game {
             Target::Steam { .. } => "Steam",
             Target::Epic { .. } => "Epic",
             Target::Xbox { .. } | Target::XboxStore { .. } => "Xbox",
+            Target::Physical { .. } => "Physical",
         }
     }
 
+    /// Non-launchable catalogue records have no dispatch target.
+    pub fn launchable(&self) -> bool {
+        !matches!(self.target, Target::Physical { .. })
+    }
+
     /// Store-backed entries hide instead of deleting, like Steam does today.
+    /// Manual entries (executables, physical copies) delete.
     pub fn hides_instead_of_removing(&self) -> bool {
-        !self.hidden && !matches!(self.target, Target::Executable { .. })
+        !self.hidden
+            && !matches!(
+                self.target,
+                Target::Executable { .. } | Target::Physical { .. }
+            )
     }
 }
 
@@ -218,8 +240,26 @@ fn same_target(a: &Target, b: &Target) -> bool {
                 a == b
             }
         }
+        (Target::Physical { id: a, .. }, Target::Physical { id: b, .. }) => {
+            a.eq_ignore_ascii_case(b)
+        }
         _ => false,
     }
+}
+/// Stable catalogue IDs are case-insensitive handles generated once by the
+/// UI (UUID). They survive renames and platform corrections.
+fn validate_physical_id(id: &str) -> Result<()> {
+    if id.is_empty() {
+        bail!("Physical copies need a catalogue ID");
+    }
+    if id.len() > 64
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("Catalogue ID must be 1-64 letters, digits, dashes or underscores");
+    }
+    Ok(())
 }
 pub fn validate_game(game: &Game) -> Result<()> {
     if game.name.trim().is_empty() {
@@ -244,6 +284,26 @@ pub fn validate_game(game: &Game) -> Result<()> {
         }
         Target::Executable { path, .. } if !path.is_absolute() => {
             bail!("Executable path must be absolute")
+        }
+        Target::Physical {
+            id,
+            platform,
+            format,
+        } => {
+            validate_physical_id(id)?;
+            if platform.trim().is_empty() {
+                bail!("Physical copies need a platform");
+            }
+            if platform.trim().chars().count() > 64 {
+                bail!("Platform must be 64 characters or fewer");
+            }
+            if format.trim().is_empty() {
+                bail!("Physical copies need a format");
+            }
+            if format.trim().chars().count() > 64 {
+                bail!("Format must be 64 characters or fewer");
+            }
+            Ok(())
         }
         _ => Ok(()),
     }
@@ -397,5 +457,91 @@ mod tests {
         let reloaded = Library::load(&path).unwrap();
         assert_eq!(reloaded.games.len(), 2);
         assert_eq!(reloaded, library);
+    }
+
+    #[test]
+    fn physical_records_use_stable_ids_and_round_trip() {
+        let disc = |id: &str| Game {
+            metadata: Default::default(),
+            name: "Chrono Trigger".into(),
+            target: Target::Physical {
+                id: id.into(),
+                platform: "Super Nintendo".into(),
+                format: "Cartridge".into(),
+            },
+            favorite: false,
+            last_launched: None,
+            cover: None,
+            installed: None,
+            hidden: false,
+        };
+        assert_eq!(disc("AbC-123").handle(), "physical:abc-123");
+        assert_eq!(disc("AbC-123").source(), "Physical");
+        assert!(!disc("AbC-123").launchable());
+        assert!(!disc("AbC-123").hides_instead_of_removing());
+        assert!(same_target(
+            &disc("AbC-123").target,
+            &disc("abc-123").target
+        ));
+        assert!(!same_target(&disc("abc-123").target, &disc("other").target));
+        // Identity survives renames and platform corrections.
+        let mut renamed = disc("AbC-123");
+        renamed.name = "Chrono Trigger (repro)".into();
+        assert_eq!(renamed.handle(), disc("abc-123").handle());
+
+        // Blank/oversized fields and bad IDs are rejected.
+        for target in [
+            Target::Physical {
+                id: " ".into(),
+                platform: "SNES".into(),
+                format: "Cartridge".into(),
+            },
+            Target::Physical {
+                id: "bad id!".into(),
+                platform: "SNES".into(),
+                format: "Cartridge".into(),
+            },
+            Target::Physical {
+                id: "ok-id".into(),
+                platform: " ".into(),
+                format: "Cartridge".into(),
+            },
+            Target::Physical {
+                id: "ok-id".into(),
+                platform: "SNES".into(),
+                format: " ".into(),
+            },
+        ] {
+            assert!(
+                validate_game(&Game {
+                    metadata: Default::default(),
+                    name: "Name".into(),
+                    target,
+                    favorite: false,
+                    last_launched: None,
+                    cover: None,
+                    installed: None,
+                    hidden: false,
+                })
+                .is_err()
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("library.json");
+        let mut library = Library::default();
+        library.add(disc("abc-123")).unwrap();
+        assert!(library.add(disc("ABC-123")).is_err(), "IDs deduplicate");
+        library.save(&path).unwrap();
+        let reloaded = Library::load(&path).unwrap();
+        assert_eq!(reloaded, library);
+
+        // Legacy libraries without physical entries still load.
+        fs::write(
+            &path,
+            r#"{"schema_version":1,"games":[{"name":"Legacy","target":{"kind":"steam","app_id":42}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(Library::load(&path).unwrap().games.len(), 1);
     }
 }

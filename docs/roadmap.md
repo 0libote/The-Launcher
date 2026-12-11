@@ -10,13 +10,13 @@ Tauri 2 shell; Svelte/TypeScript grid, list and shelf views; retained Rust launc
 
 - Complete Windows MSVC build, native dialogs, real store dispatch, controller, DPI, multi-monitor and screen-reader checks.
 - Choose a distribution license, installer/signing/update strategy and release process.
-- Remember window state and library browsing preferences; improve import previews and refresh/install state without deleting custom entries.
+- Improve import previews and allow manual matching of store copies with different titles.
 - Add catalogue coverage outside Steam, provider credential storage through the OS, artwork cache quotas and cleanup.
 
 ## Then: retro and ownership
 
 - Separate stable catalogue identity, owned copies and device-specific launch options, with explicit migrations and backups.
-- Allow non-launchable entries for physical games and owned but uninstalled copies.
+- Extend physical catalogue records with condition, edition and lending history.
 - Add platforms, ROM scanning with import previews, and profiles for installed external emulators.
 - Expand collections around platform, edition, format and collection status.
 

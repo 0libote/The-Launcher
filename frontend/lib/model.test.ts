@@ -1,11 +1,17 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  coverFillQueue,
+  emptyMetadata,
   filterGames,
+  gameAction,
   identity,
+  isLaunchable,
   isLegacyDefaultSkin,
   legacyDefaultSkin,
+  source,
   t3DarkSkin,
   t3LightSkin,
+  type Game,
 } from './model';
 import { fixtureGames } from './fixtures';
 describe('library browsing', () => {
@@ -49,5 +55,102 @@ describe('library browsing', () => {
     expect(
       isLegacyDefaultSkin({ ...legacyDefaultSkin(), accent: [1, 2, 3] }),
     ).toBe(false);
+  });
+  test('physical copies keep stable identity and never launch', () => {
+    const physical: Game = {
+      name: 'Chrono Trigger',
+      target: {
+        kind: 'physical',
+        id: 'ABC-123',
+        platform: 'Super Nintendo',
+        format: 'Cartridge',
+      },
+      favorite: false,
+      hidden: false,
+      installed: null,
+      last_launched: null,
+      cover: null,
+      metadata: {
+        description: '',
+        developers: [],
+        publishers: [],
+        genres: [],
+        features: [],
+        tags: [],
+        links: [],
+        age_rating: '',
+        series: '',
+        critic_score: null,
+        release_date: '',
+        sources: {},
+      },
+    };
+    expect(identity(physical)).toBe('physical:abc-123');
+    expect(source(physical)).toBe('Physical');
+    expect(isLaunchable(physical)).toBe(false);
+    expect(isLaunchable(fixtureGames()[0])).toBe(true);
+    expect(gameAction(physical).verb).toBe('Locate');
+    const renamed = { ...physical, name: 'Chrono Trigger (repro)' };
+    expect(identity(renamed)).toBe(identity(physical));
+    const games = [...fixtureGames(), physical];
+    expect(filterGames(games, 'All games', 'nintendo', 'name')).toContain(
+      physical,
+    );
+    expect(filterGames(games, 'All games', 'cartridge', 'name')).toContain(
+      physical,
+    );
+    // Manual entries never match store collections.
+    expect(filterGames(games, 'Steam', '', 'name')).not.toContain(physical);
+  });
+});
+
+describe('bulk cover fill queue', () => {
+  const game = (over: Partial<Game> & Pick<Game, 'target'>): Game => ({
+    name: 'Game',
+    favorite: false,
+    hidden: false,
+    installed: null,
+    last_launched: null,
+    cover: null,
+    metadata: emptyMetadata(),
+    ...over,
+  });
+  test('queues only visible Steam-linked games missing a cover', () => {
+    const missing = game({ target: { kind: 'steam', app_id: 620 } });
+    const linked = game({
+      target: {
+        kind: 'executable',
+        path: '/demo/game',
+        arguments: [],
+        working_directory: null,
+      },
+      metadata: { ...emptyMetadata(), steam_app_id: 570 },
+    });
+    const custom = game({
+      target: { kind: 'steam', app_id: 730 },
+      cover: 'C:/art/custom.png',
+    });
+    const hidden = game({
+      target: { kind: 'steam', app_id: 400 },
+      hidden: true,
+    });
+    const unlinked = game({
+      target: {
+        kind: 'executable',
+        path: '/demo/other',
+        arguments: [],
+        working_directory: null,
+      },
+    });
+    expect(coverFillQueue([missing, custom, hidden, unlinked, linked])).toEqual(
+      [missing, linked],
+    );
+  });
+  test('skips identities already waiting in the queue', () => {
+    const missing = game({ target: { kind: 'steam', app_id: 620 } });
+    const other = game({ target: { kind: 'steam', app_id: 730 } });
+    expect(coverFillQueue([missing, other], [identity(missing)])).toEqual([
+      other,
+    ]);
   });
 });

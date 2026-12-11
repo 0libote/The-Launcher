@@ -68,6 +68,7 @@ fn run() -> Result<()> {
             the_launcher::desktop::metadata_image_choices,
             the_launcher::desktop::metadata_fetch,
             the_launcher::desktop::metadata_apply_image,
+            the_launcher::desktop::artwork_cleanup,
             the_launcher::desktop::workspace_load,
             the_launcher::desktop::workspace_save,
             the_launcher::desktop::preferences_save,

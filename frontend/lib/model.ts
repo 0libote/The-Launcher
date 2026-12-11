@@ -29,7 +29,11 @@ export type Target =
       game_pass: boolean;
       account_owned?: boolean;
       game_pass_plans?: GamePassPlan[];
-    };
+    }
+  // Non-launchable owned copy (physical cartridge/disc, retro tape). The
+  // catalogue `id` is generated once by the UI (UUID) and never changes, so
+  // renames and platform corrections keep the same entry identity.
+  | { kind: 'physical'; id: string; platform: string; format: string };
 export interface Metadata {
   steam_app_id?: number | null;
   description: string;
@@ -67,6 +71,7 @@ export type Collection =
   | 'Favorites'
   | 'Recently played'
   | 'PC'
+  | 'Physical'
   | 'Steam'
   | 'Epic'
   | 'Xbox'
@@ -201,10 +206,22 @@ export function source(game: Game): string {
     epic: 'Epic',
     xbox: 'Xbox',
     xbox_store: 'Xbox',
+    physical: 'Physical',
   }[game.target.kind];
 }
 
+/** Physical catalogue records have no dispatch target. */
+export function isLaunchable(game: Game): boolean {
+  return game.target.kind !== 'physical';
+}
+
 export function gameAction(game: Game) {
+  if (game.target.kind === 'physical')
+    return {
+      verb: 'Locate',
+      label: 'Physical copy — find it on your shelf',
+      icon: 'shelf',
+    } as const;
   if (game.installed !== false || game.target.kind === 'executable')
     return { verb: 'Play', label: 'Play game', icon: 'play' } as const;
   const store =
@@ -233,9 +250,27 @@ export function identity(game: Game): string {
       return `xbox:${asciiLower(target.package_id)}`;
     case 'xbox_store':
       return `xbox-store:${target.product_id.toUpperCase()}`;
+    case 'physical':
+      return `physical:${asciiLower(target.id)}`;
     case 'executable':
       return `executable:${target.path}`;
   }
+}
+/** Games eligible for a bulk cover fill: visible, Steam-linked (own store ID
+ * or a matched metadata ID), and missing a cover. Entries with custom or
+ * downloaded art are excluded so a fill can never overwrite them. */
+export function coverFillQueue(
+  games: Game[],
+  queued: Iterable<string> = [],
+): Game[] {
+  const skip = new Set(queued);
+  return games.filter(
+    (game) =>
+      !game.hidden &&
+      !skip.has(identity(game)) &&
+      (game.target.kind === 'steam' || Boolean(game.metadata.steam_app_id)) &&
+      game.cover == null,
+  );
 }
 export function filterGames(
   games: Game[],
@@ -266,16 +301,23 @@ export function filterGames(
     )
       return false;
     if (
-      ['PC', 'Steam', 'Epic', 'Xbox'].includes(collection) &&
+      ['PC', 'Steam', 'Epic', 'Xbox', 'Physical'].includes(collection) &&
       source(game) !== collection
     )
       return false;
     if (installedOnly && game.installed !== true) return false;
+    const extra =
+      game.target.kind === 'physical'
+        ? [game.target.platform, game.target.format]
+        : [];
     return (
       !term ||
-      [game.name, ...game.metadata.genres, ...game.metadata.tags].some((text) =>
-        text.toLocaleLowerCase().includes(term),
-      )
+      [
+        game.name,
+        ...extra,
+        ...game.metadata.genres,
+        ...game.metadata.tags,
+      ].some((text) => text.toLocaleLowerCase().includes(term))
     );
   });
   if (sort === 'name') result.sort((a, b) => a.name.localeCompare(b.name));
