@@ -18,6 +18,7 @@ use std::{
 pub(crate) struct Cache {
     pub epic: epic::ImportResult,
     pub owned: Vec<game_pass::Product>,
+    pub ownership_updated_ms: Option<u64>,
     unresolved: HashSet<String>,
     details: HashMap<String, GameMetadata>,
     installed_epic: HashSet<String>,
@@ -41,13 +42,15 @@ impl Cache {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
         let market = game_pass::market_from_system("US".into());
-        let mut products = game_pass::fetch_owned_pc_products(
+        let mut products = game_pass::fetch_owned_products(
             &client,
             std::mem::take(&mut self.unresolved),
             &market,
             "en-US",
             || Ok(()),
         )?;
+        let resolved: HashSet<_> = products.iter().map(|p| p.id.as_str()).collect();
+        self.owned.retain(|p| !resolved.contains(p.id.as_str()));
         self.owned.append(&mut products);
         Ok(())
     }
@@ -222,6 +225,12 @@ pub fn epic_cache(root: &Path) -> Result<Cache> {
     Ok(cache)
 }
 
+pub fn xbox_path() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
+        .join("Packages/Microsoft.GamingApp_8wekyb3d8bbwe/LocalState/AsyncCache.db");
+    path.is_file().then_some(path)
+}
+
 pub fn xbox_cache(path: &Path, known: HashSet<String>) -> Result<Cache> {
     let db = Connection::open_with_flags(
         path,
@@ -259,6 +268,26 @@ pub fn xbox_cache(path: &Path, known: HashSet<String>) -> Result<Cache> {
         }
     }
     ensure!(ids.len() <= 15000, "Xbox library exceeds import limit");
+    let mut cache = read_summaries(&db, ids, &owned)?;
+    cache.ownership_updated_ms = entries
+        .as_object()
+        .into_iter()
+        .flat_map(|rows| rows.values())
+        .filter_map(|entry| entry["lastFetchedMS"].as_u64())
+        .max();
+    Ok(cache)
+}
+
+pub fn catalog_details(ids: HashSet<String>) -> Option<Cache> {
+    let db = Connection::open_with_flags(
+        xbox_path()?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    read_summaries(&db, ids, &HashSet::new()).ok()
+}
+
+fn read_summaries(db: &Connection, ids: HashSet<String>, owned: &HashSet<String>) -> Result<Cache> {
     // Match the full (scope, scopeVersion, key) index on every lookup.
     let version: Option<i64> = db.query_row(
         "SELECT max(scopeVersion) FROM AsyncCache WHERE scope='product_summary'",
@@ -270,6 +299,7 @@ pub fn xbox_cache(path: &Path, known: HashSet<String>) -> Result<Cache> {
          AND length(value)<=262144 LIMIT 1",
     )?;
     let mut cache = Cache::default();
+
     let mut ids: Vec<_> = ids.into_iter().collect();
     ids.sort_unstable();
     for id in ids {
@@ -294,8 +324,20 @@ pub fn xbox_cache(path: &Path, known: HashSet<String>) -> Result<Cache> {
             .collect();
         if owned.contains(&id) && !list(&p["availablePlatforms"]).any(|v| v == "PC") {
             cache.unresolved.insert(id.clone());
+            if list(&p["availablePlatforms"])
+                .any(|v| v == "XboxOne" || v == "XboxSeriesX" || v == "Xbox360")
+                && (!families.is_empty() || p["isDownloadable"] == true)
+            {
+                cache.owned.push(game_pass::Product {
+                    console_only: true,
+                    id: id.clone(),
+                    name: text(&p["title"]).into(),
+                    package_families: vec![],
+                });
+            }
         } else if owned.contains(&id) && (!families.is_empty() || p["isDownloadable"] == true) {
             cache.owned.push(game_pass::Product {
+                console_only: false,
                 id: id.clone(),
                 name: text(&p["title"]).into(),
                 package_families: families,
@@ -419,7 +461,8 @@ mod tests {
         .unwrap();
         drop(db);
         let cache = xbox_cache(&path, HashSet::new()).unwrap();
-        assert_eq!(cache.owned.len(), 1);
+        assert_eq!(cache.owned.len(), 2);
+        assert!(cache.owned[1].console_only);
         assert_eq!(cache.owned[0].id, "9TESTGAME001");
         assert_eq!(cache.owned[0].package_families, ["example_pc"]);
         assert_eq!(

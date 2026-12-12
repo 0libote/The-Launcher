@@ -257,6 +257,21 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
                           installed: false,
                           last_launched: null,
                         },
+                        {
+                          ...game,
+                          name: 'Console adventure',
+                          installed: false,
+                          last_launched: null,
+                          target: {
+                            kind: 'xbox_store',
+                            product_id: 'ABCD12340001',
+                            package_id: null,
+                            package_families: [],
+                            game_pass: true,
+                            game_pass_plans: ['ultimate'],
+                            console_only: true,
+                          },
+                        },
                       ];
                       resolve(true);
                     },
@@ -371,6 +386,21 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
     .getByRole('navigation', { name: 'Platforms' })
     .getByRole('button', { name: /\bXbox\b/ })
     .click();
+  const filter = page.getByRole('combobox', { name: 'Xbox filter' });
+  const consoleGame = page.getByRole('button', {
+    name: 'Console adventure',
+    exact: true,
+  });
+  await expect(consoleGame).toBeVisible();
+  await filter.selectOption('console');
+  await expect(catalogGame).toHaveCount(0);
+  await consoleGame.click();
+  await expect(
+    page.getByRole('button', { name: 'Console only', exact: true }),
+  ).toBeDisabled();
+  await page.getByRole('button', { name: 'Close dialog' }).click();
+  await filter.selectOption('owned');
+  await expect(consoleGame).toHaveCount(0);
   await page
     .getByRole('button', { name: 'Open Microsoft Store library' })
     .click();
@@ -379,7 +409,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
   await page.evaluate(() =>
     (window as unknown as { approveXboxSignIn(): void }).approveXboxSignIn(),
   );
-  await expect(page.getByText('Synced 1 Xbox PC purchase')).toBeVisible();
+  await expect(page.getByText('Synced 1 Xbox purchase')).toBeVisible();
   await page
     .getByRole('button', { name: 'Uninstalled purchase', exact: true })
     .click();

@@ -32,6 +32,8 @@
     coverFillQueue,
     filterGames,
     gameAction,
+    isConsoleOnly,
+    type XboxFilter,
     isLaunchable,
     gamePassPlans,
     type GamePassPlan,
@@ -85,6 +87,8 @@
   let collection = $state<Collection>(saved?.collection ?? 'All games');
   let query = $state('');
   let sort = $state<Sort>(saved?.sort ?? 'name');
+  let xboxFilter = $state<XboxFilter>('all');
+  let ownershipDate = $state('');
   let installedOnly = $state(saved?.installedOnly ?? false);
   const savedPlan = localStorage.getItem('launcher-game-pass-plan');
   let gamePassPlan = $state<GamePassPlan | 'all'>(
@@ -211,8 +215,9 @@
       collection,
       query,
       sort,
-      collection !== 'Physical' && installedOnly,
+      collection !== 'Physical' && collection !== 'Xbox' && installedOnly,
       gamePassPlan,
+      xboxFilter,
     ),
   );
   const copies = $derived(groupCopies(filtered));
@@ -228,6 +233,7 @@
     sort;
     installedOnly;
     gamePassPlan;
+    xboxFilter;
     separate;
     renderLimit = 80;
     if (untrack(() => ready)) window.scrollTo(0, 0);
@@ -383,11 +389,26 @@
         await refreshCatalog(force, savedMarket);
         storeMessage[store] = refreshSummary(before, library.games, store);
       } else {
-        const result = await command<{ warnings: string[] }>('import_games', {
+        const result = await command<{
+          warnings: string[];
+          ownership_updated_ms?: number;
+        }>('import_games', {
           source: store.toLowerCase(),
           resolveProducts: force || !xboxProductsChecked,
         });
-        if (store === 'Xbox') xboxProductsChecked = true;
+        if (store === 'Xbox') {
+          xboxProductsChecked = true;
+          if (result.ownership_updated_ms)
+            ownershipDate = new Date(
+              result.ownership_updated_ms,
+            ).toLocaleDateString(undefined, {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+            });
+          if (force && !storeScanning['Game Pass'])
+            await refreshStore('Game Pass', true);
+        }
         await reloadLibrary();
         fillStoreGames(store, force);
         storeMessage[store] = [
@@ -416,7 +437,7 @@
       if (attempt !== xboxSignInGeneration) return;
       await reloadLibrary();
       fillStoreGames('Xbox', false);
-      xboxSignInMessage = `Synced ${count} Xbox PC ${count === 1 ? 'purchase' : 'purchases'} · ${refreshSummary(before, library.games, 'Xbox')}`;
+      xboxSignInMessage = `Synced ${count} Xbox ${count === 1 ? 'purchase' : 'purchases'} · ${refreshSummary(before, library.games, 'Xbox')}`;
     } catch (error) {
       if (attempt === xboxSignInGeneration) xboxSignInMessage = String(error);
     } finally {
@@ -1261,9 +1282,9 @@
                 : collection === 'Hidden'
                   ? 'Out of sight, still part of your collection.'
                   : collection === 'Game Pass'
-                    ? 'PC Game Pass catalog. The Xbox app checks your subscription and installs games.'
+                    ? 'PC and console catalogs. Xbox checks your subscription.'
                     : collection === 'Xbox' && windowsDesktop
-                      ? 'Installed games and cached PC purchases. Sync Xbox purchases to check your Microsoft account.'
+                      ? 'Installed games, purchases and Game Pass. Sync Xbox purchases for the latest account library.'
                       : collection === 'Epic' && windowsDesktop
                         ? 'Games from Epic’s local library cache. Epic confirms access when you install.'
                         : 'A little less searching. A little more playing.'}
@@ -1339,8 +1360,15 @@
                 Approve sign-in in your browser with code <strong
                   >{xboxSignInCode}</strong
                 >.
-              {:else}
+              {:else if xboxSignInMessage}
                 {xboxSignInMessage}
+              {:else if ownershipDate}
+                Xbox ownership cache dated {ownershipDate}.
+              {/if}
+              {#if storeScanning['Game Pass']}
+                Refreshing Game Pass...
+              {:else if storeMessage['Game Pass'] && storeMessage['Game Pass'] !== 'No library changes'}
+                Game Pass: {storeMessage['Game Pass']}
               {/if}
             </p>
           {/if}
@@ -1365,7 +1393,19 @@
               >{:else}<kbd>/</kbd>{/if}
           </div>
           <div class="view-controls">
-            {#if collection !== 'Physical'}<label class="installed-filter"
+            {#if collection === 'Xbox'}
+              <label class="sort-control"
+                ><span class="sr-only">Xbox filter</span>
+                <select bind:value={xboxFilter}>
+                  <option value="all">All Xbox</option>
+                  <option value="owned">Owned</option>
+                  <option value="pass">Game Pass</option>
+                  <option value="console">Console only</option>
+                  <option value="pc">PC</option>
+                  <option value="installed">Installed</option>
+                </select></label
+              >
+            {:else if collection !== 'Physical'}<label class="installed-filter"
                 ><input
                   type="checkbox"
                   bind:checked={installedOnly}
@@ -1468,7 +1508,13 @@
                         ? game.target.platform
                         : !separate && copies.has(game)
                           ? copies.get(game)?.map(source).join(' · ')
-                          : source(game)}{view === 'list'
+                          : game.target.kind === 'xbox_store' &&
+                              game.target.account_owned
+                            ? 'Xbox / Owned'
+                            : game.target.kind === 'xbox_store' &&
+                                game.target.game_pass
+                              ? 'Game Pass'
+                              : source(game)}{view === 'list'
                         ? ` / ${game.metadata.genres[0] || 'Game'}`
                         : ''}</span
                     >{#if view !== 'list' && game.metadata.genres[0]}<span
@@ -1483,15 +1529,18 @@
                     aria-hidden="true"
                     class="installation"
                     class:installed={game.installed === true}
-                    >{game.target.kind === 'physical'
-                      ? game.target.format
-                      : installChecks[identity(game)] && game.installed !== true
-                        ? 'Checking install'
-                        : game.installed === true
-                          ? 'Installed'
-                          : game.installed === false
-                            ? 'Not installed'
-                            : 'Local'}</span
+                    >{isConsoleOnly(game)
+                      ? 'Console only'
+                      : game.target.kind === 'physical'
+                        ? game.target.format
+                        : installChecks[identity(game)] &&
+                            game.installed !== true
+                          ? 'Checking install'
+                          : game.installed === true
+                            ? 'Installed'
+                            : game.installed === false
+                              ? 'Not installed'
+                              : 'Local'}</span
                   ></button
                 ><button
                   class="favorite-button"

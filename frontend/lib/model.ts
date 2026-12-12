@@ -28,6 +28,7 @@ export type Target =
       package_families: string[];
       game_pass: boolean;
       account_owned?: boolean;
+      console_only?: boolean;
       game_pass_plans?: GamePassPlan[];
     }
   | { kind: 'game_pass'; product_id: string }
@@ -214,12 +215,18 @@ export function source(game: Game): string {
   }[game.target.kind];
 }
 
-/** Physical catalogue records have no dispatch target. */
+export type XboxFilter =
+  'all' | 'owned' | 'pass' | 'console' | 'pc' | 'installed';
+export function isConsoleOnly(game: Game) {
+  return game.target.kind === 'xbox_store' && game.target.console_only === true;
+}
 export function isLaunchable(game: Game): boolean {
-  return game.target.kind !== 'physical';
+  return game.target.kind !== 'physical' && !isConsoleOnly(game);
 }
 
 export function gameAction(game: Game) {
+  if (isConsoleOnly(game))
+    return { verb: 'View', label: 'Console only', icon: 'shelf' } as const;
   if (game.target.kind === 'game_pass')
     return {
       verb: 'Play',
@@ -293,6 +300,7 @@ export function filterGames(
   sort: Sort,
   installedOnly = false,
   gamePassPlan: GamePassPlan | 'all' = 'all',
+  xboxFilter: XboxFilter = 'all',
 ): Game[] {
   const term = query.trim().toLocaleLowerCase();
   // A pre-merge library can contain both manual and synced listings.
@@ -327,8 +335,9 @@ export function filterGames(
     )
       return false;
     if (
-      (collection === 'All games' || collection === 'Xbox') &&
       game.target.kind === 'xbox_store' &&
+      (collection === 'All games' ||
+        (collection === 'Xbox' && !game.target.game_pass)) &&
       !game.target.package_id &&
       !game.target.account_owned
     )
@@ -338,6 +347,22 @@ export function filterGames(
       source(game) !== collection
     )
       return false;
+    if (collection === 'Xbox') {
+      const target = game.target;
+      if (
+        xboxFilter === 'owned' &&
+        (target.kind !== 'xbox_store' || !target.account_owned)
+      )
+        return false;
+      if (
+        xboxFilter === 'pass' &&
+        (target.kind !== 'xbox_store' || !target.game_pass)
+      )
+        return false;
+      if (xboxFilter === 'console' && !isConsoleOnly(game)) return false;
+      if (xboxFilter === 'pc' && isConsoleOnly(game)) return false;
+      if (xboxFilter === 'installed' && !game.installed) return false;
+    }
     if (installedOnly && game.installed !== true) return false;
     const extra =
       game.target.kind === 'physical'

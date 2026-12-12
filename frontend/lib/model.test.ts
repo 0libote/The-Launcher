@@ -43,6 +43,47 @@ describe('library browsing', () => {
       legacy,
     ]);
   });
+  test('Xbox shows subscription games and keeps console listings browse-only', () => {
+    const [base] = fixtureGames(1);
+    const consoleGame: Game = {
+      ...base,
+      installed: false,
+      target: {
+        kind: 'xbox_store',
+        product_id: 'ABCD12340001',
+        package_id: null,
+        package_families: [],
+        console_only: true,
+        game_pass: true,
+      },
+    };
+    const owned: Game = {
+      ...base,
+      installed: false,
+      target: {
+        kind: 'xbox_store',
+        product_id: 'ABCD12340002',
+        package_id: null,
+        package_families: [],
+        account_owned: true,
+        game_pass: false,
+      },
+    };
+    const games = [consoleGame, owned];
+    expect(filterGames(games, 'Xbox', '', 'name')).toHaveLength(2);
+    expect(filterGames(games, 'All games', '', 'name')).toEqual([owned]);
+    expect(
+      filterGames(games, 'Xbox', '', 'name', false, 'all', 'console'),
+    ).toEqual([consoleGame]);
+    expect(
+      filterGames(games, 'Xbox', '', 'name', false, 'all', 'pass'),
+    ).toEqual([consoleGame]);
+    expect(
+      filterGames(games, 'Xbox', '', 'name', false, 'all', 'owned'),
+    ).toEqual([owned]);
+    expect(isLaunchable(consoleGame)).toBe(false);
+    expect(gameAction(consoleGame).label).toBe('Console only');
+  });
   test('combines collection, search, and installation without changing source data', () => {
     const games = fixtureGames();
     games[0].hidden = true;

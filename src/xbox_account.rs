@@ -143,7 +143,7 @@ mod device {
             let auth = format!("XBL3.0 x={hash};{token}");
             let ids = self.collection(&client, &auth, xuid, market)?;
             self.check_cancelled()?;
-            game_pass::fetch_owned_pc_products(&client, ids, market, language, || {
+            game_pass::fetch_owned_products(&client, ids, market, language, || {
                 self.check_cancelled()
             })
         }

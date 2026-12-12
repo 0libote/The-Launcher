@@ -119,6 +119,9 @@ pub fn plan(game: &Game) -> Result<LaunchPlan> {
             Ok(LaunchPlan::Xbox(xbox_shell_moniker(package_id)?))
         }
         Target::XboxStore {
+            console_only: true, ..
+        } => bail!("This Xbox console game cannot be installed on Windows"),
+        Target::XboxStore {
             product_id,
             package_id,
             ..

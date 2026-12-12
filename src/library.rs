@@ -36,6 +36,8 @@ pub enum Target {
         game_pass: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         account_owned: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        console_only: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         game_pass_plans: Vec<crate::game_pass::Plan>,
     },

@@ -39,6 +39,8 @@ use std::path::{Path, PathBuf};
 /// Outcome of an import scan after it merged into the library.
 #[derive(Clone, Debug, Serialize)]
 pub struct ImportReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ownership_updated_ms: Option<u64>,
     pub added: usize,
     pub warnings: Vec<String>,
     pub total: usize,
@@ -869,7 +871,14 @@ pub fn merge_xbox_import(library: &mut Library, imported: &xbox::ImportResult) -
         if let Some(index) = existing {
             let existing = &mut library.games[index];
             match &mut existing.target {
-                Target::XboxStore { package_id, .. } => *package_id = Some(game.package_id.clone()),
+                Target::XboxStore {
+                    package_id,
+                    console_only,
+                    ..
+                } => {
+                    *console_only = false;
+                    *package_id = Some(game.package_id.clone());
+                }
                 Target::Xbox { product_id, .. } if game.product_id.is_some() => {
                     product_id.clone_from(&game.product_id)
                 }
@@ -897,17 +906,28 @@ pub fn merge_xbox_import(library: &mut Library, imported: &xbox::ImportResult) -
 }
 
 pub fn merge_game_pass(library: &mut Library, mut catalog: game_pass::Catalog) -> Result<usize> {
+    for product in &mut catalog.games {
+        product.console_only = catalog.console_only.contains(&product.id);
+        if product.console_only {
+            product.package_families.clear();
+        }
+    }
     let added = upsert_xbox_store_products(library, catalog.games)?;
     for game in &mut library.games {
         if let Target::XboxStore {
             product_id,
             game_pass,
             game_pass_plans,
+            console_only,
+            package_id,
             ..
         } = &mut game.target
         {
             let id = product_id.to_ascii_uppercase();
             *game_pass = catalog.ids.contains(&id);
+            if *game_pass {
+                *console_only = package_id.is_none() && catalog.console_only.contains(&id);
+            }
             *game_pass_plans = catalog.plans.remove(&id).unwrap_or_default();
         }
     }
@@ -951,9 +971,15 @@ fn upsert_xbox_store_products(
         let handle = format!("xbox-store:{}", product.id);
         if let Some(index) = library.index_of(&handle) {
             if let Target::XboxStore {
-                package_families, ..
+                package_families,
+                console_only,
+                package_id,
+                ..
             } = &mut library.games[index].target
             {
+                if !product.console_only || package_id.is_some() {
+                    *console_only = false;
+                }
                 package_families.extend(product.package_families);
                 package_families.sort_unstable();
                 package_families.dedup();
@@ -983,6 +1009,7 @@ fn upsert_xbox_store_products(
                 package_families: product.package_families,
                 game_pass: false,
                 account_owned: false,
+                console_only: false,
                 game_pass_plans: Vec::new(),
             };
             continue;
@@ -993,6 +1020,7 @@ fn upsert_xbox_store_products(
             package_families: product.package_families,
             game_pass: false,
             account_owned: false,
+            console_only: product.console_only,
             game_pass_plans: Vec::new(),
         };
         // Upgrade a legacy listing only when no store or installed copy matched.
@@ -1551,9 +1579,11 @@ mod tests {
         }"#,
         );
         let catalog = || game_pass::Catalog {
+            console_only: Default::default(),
             plans: Default::default(),
             ids: [product_id.into()].into_iter().collect(),
             games: vec![game_pass::Product {
+                console_only: false,
                 id: product_id.into(),
                 name: "Catalog title".into(),
                 package_families: vec!["example_pc".into()],
@@ -1579,6 +1609,7 @@ mod tests {
         merge_game_pass(
             &mut library,
             game_pass::Catalog {
+                console_only: Default::default(),
                 plans: Default::default(),
                 ids: ["9NNM7PKZN3JF".into()].into_iter().collect(),
                 games: Vec::new(),
@@ -1619,6 +1650,7 @@ mod tests {
     fn account_purchases_stay_visible_independent_of_game_pass_and_keep_metadata() {
         let mut library = Library::default();
         let product = || game_pass::Product {
+            console_only: false,
             id: "9P8LR42PTRGJ".into(),
             name: "Example".into(),
             package_families: vec!["example_pc".into()],
@@ -1631,6 +1663,7 @@ mod tests {
         merge_game_pass(
             &mut library,
             game_pass::Catalog {
+                console_only: Default::default(),
                 ids: ["9P8LR42PTRGJ".into()].into_iter().collect(),
                 games: vec![product()],
                 plans: Default::default(),
@@ -1674,6 +1707,7 @@ mod tests {
         merge_game_pass(
             &mut library,
             game_pass::Catalog {
+                console_only: Default::default(),
                 plans: [(
                     id.into(),
                     vec![game_pass::Plan::Pc, game_pass::Plan::Ultimate],
@@ -1682,6 +1716,7 @@ mod tests {
                 .collect(),
                 ids: [id.into()].into_iter().collect(),
                 games: vec![game_pass::Product {
+                    console_only: false,
                     id: id.into(),
                     name: "Catalog title".into(),
                     package_families: vec!["example_pc".into()],
@@ -1695,6 +1730,7 @@ mod tests {
             merge_game_pass(
                 &mut library,
                 game_pass::Catalog {
+                    console_only: Default::default(),
                     plans: [(id.into(), vec![game_pass::Plan::Ultimate])]
                         .into_iter()
                         .collect(),
@@ -1727,6 +1763,7 @@ mod tests {
         merge_xbox_purchases(
             &mut library,
             vec![game_pass::Product {
+                console_only: false,
                 id: "9P8LR42PTRGJ".into(),
                 name: "Catalog".into(),
                 package_families: vec!["example_pc".into()],
@@ -1747,6 +1784,49 @@ mod tests {
     }
 
     #[test]
+    fn console_catalog_is_browse_only_and_distinct_from_ownership() {
+        let mut library = Library::default();
+        let id = "9P8LR42PTRGJ";
+        let product = || game_pass::Product {
+            console_only: true,
+            id: id.into(),
+            name: "Console edition".into(),
+            package_families: vec![],
+        };
+        merge_game_pass(
+            &mut library,
+            game_pass::Catalog {
+                console_only: HashSet::from([id.into()]),
+                ids: HashSet::from([id.into()]),
+                plans: HashMap::from([(id.into(), vec![game_pass::Plan::Ultimate])]),
+                games: vec![product()],
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            library.games[0].target,
+            Target::XboxStore {
+                console_only: true,
+                account_owned: false,
+                game_pass: true,
+                ..
+            }
+        ));
+        assert!(launch::plan(&library.games[0]).is_err());
+        merge_xbox_purchases(&mut library, vec![product()]).unwrap();
+        assert_eq!(library.games.len(), 1);
+        assert!(matches!(
+            library.games[0].target,
+            Target::XboxStore {
+                console_only: true,
+                account_owned: true,
+                game_pass: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn xbox_store_id_distinguishes_catalog_editions_that_share_one_package() {
         let id = "9P8LR42PTRGJ";
         let other_edition = "9NNM7PKZN3JF";
@@ -1760,11 +1840,13 @@ mod tests {
             warnings: vec![],
         };
         let catalog = || game_pass::Catalog {
+            console_only: Default::default(),
             plans: Default::default(),
             ids: [other_edition.into(), id.into()].into_iter().collect(),
             games: [other_edition, id]
                 .into_iter()
                 .map(|id| game_pass::Product {
+                    console_only: false,
                     id: id.into(),
                     name: id.into(),
                     package_families: vec!["example_pc".into()],
@@ -2569,6 +2651,7 @@ mod bridge {
             .map_err(|_| "Application state is unavailable".to_string())?
             .library = next;
         Ok(ImportReport {
+            ownership_updated_ms: None,
             added,
             warnings,
             total,
@@ -2608,6 +2691,7 @@ mod bridge {
         })
         .await?;
         Ok(ImportReport {
+            ownership_updated_ms: None,
             added,
             warnings,
             total: next.games.len(),
@@ -2649,17 +2733,12 @@ mod bridge {
                 };
                 let mut cache = store_cache::Cache::default();
                 let mut warnings = imported.warnings.clone();
-                if local && let Some(root) = std::env::var_os("LOCALAPPDATA") {
-                    let path = PathBuf::from(root).join(
-                        "Packages/Microsoft.GamingApp_8wekyb3d8bbwe/LocalState/AsyncCache.db",
-                    );
-                    if path.is_file() {
-                        match store_cache::xbox_cache(&path, known) {
-                            Ok(data) => cache = data,
-                            Err(e) => warnings.push(format!(
-                                "Xbox cache unavailable ({e}). Use Sync Xbox purchases."
-                            )),
-                        }
+                if local && let Some(path) = store_cache::xbox_path() {
+                    match store_cache::xbox_cache(&path, known) {
+                        Ok(data) => cache = data,
+                        Err(e) => warnings.push(format!(
+                            "Xbox cache unavailable ({e}). Use Sync Xbox purchases."
+                        )),
                     }
                 }
                 if input.resolve_products
@@ -2672,6 +2751,7 @@ mod bridge {
             .await
             .map_err(|error| format!("Background task failed: {error}"))?
             .map_err(fail)?;
+        let ownership_updated_ms = cache.ownership_updated_ms;
         let (next, added) = persist_library_result(&state, move |library| {
             let added = merge_xbox_import(library, &imported)?;
             let owned = merge_owned_products(library, std::mem::take(&mut cache.owned), false)?;
@@ -2680,6 +2760,7 @@ mod bridge {
         })
         .await?;
         Ok(ImportReport {
+            ownership_updated_ms,
             added,
             warnings,
             total: next.games.len(),
@@ -2748,8 +2829,15 @@ mod bridge {
         *current = None;
         let products = imported.map_err(fail)?.map_err(fail)?;
         let count = products.len();
+        let settings = settings_load(state.clone())?;
         persist_library_result(&state, move |library| {
-            merge_xbox_purchases(library, products)
+            let details =
+                store_cache::catalog_details(products.iter().map(|p| p.id.clone()).collect());
+            let added = merge_xbox_purchases(library, products)?;
+            if let Some(details) = details {
+                details.apply(library, &settings);
+            }
+            Ok(added)
         })
         .await?;
         Ok(count)
@@ -2785,7 +2873,7 @@ mod bridge {
                 Some(_) => bail!("Invalid Game Pass market"),
                 None => game_pass::market_from_system(market),
             };
-            let cache_key = format!("{market}/{language}");
+            let cache_key = format!("pc+console/{market}/{language}");
             let same_market =
                 !force && fs::read_to_string(&cache_path).is_ok_and(|value| value == cache_key);
             if same_market
@@ -2812,7 +2900,16 @@ mod bridge {
         let Some((catalog, cache_key)) = fetched else {
             return Ok(false);
         };
-        persist_library_result(&state, move |library| merge_game_pass(library, catalog)).await?;
+        let settings = settings_load(state.clone())?;
+        persist_library_result(&state, move |library| {
+            let details = store_cache::catalog_details(catalog.ids.clone());
+            let added = merge_game_pass(library, catalog)?;
+            if let Some(details) = details {
+                details.apply(library, &settings);
+            }
+            Ok(added)
+        })
+        .await?;
         if let Err(error) =
             tauri::async_runtime::spawn_blocking(move || fs::write(cache_file, cache_key))
                 .await

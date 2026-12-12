@@ -89,11 +89,17 @@
   <Button
     class="play-button"
     disabled={busy || !isLaunchable(game)}
-    title={isLaunchable(game)
-      ? action.label
-      : 'Physical copies cannot be launched'}
+    title={action.label}
     onclick={play}><Icon name={action.icon} />{action.label}</Button
   >
+  {#if game.target.kind === 'xbox_store' && game.target.console_only}
+    <p class="field-hint">
+      This edition is for Xbox consoles. It cannot be installed on Windows.
+    </p>
+  {/if}
+  {#if game.target.kind === 'xbox_store' && game.target.account_owned}
+    <p class="field-hint">Owned on Xbox</p>
+  {/if}
   {#if game.target.kind === 'xbox_store' && game.target.game_pass && game.target.game_pass_plans?.length}
     <p class="field-hint">
       Listed on {game.target.game_pass_plans

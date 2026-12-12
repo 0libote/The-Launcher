@@ -43,12 +43,14 @@ pub enum Plan {
 }
 
 pub struct Catalog {
+    pub console_only: HashSet<String>,
     pub ids: HashSet<String>,
     pub games: Vec<Product>,
     pub plans: HashMap<String, Vec<Plan>>,
 }
 
 pub struct Product {
+    pub console_only: bool,
     pub id: String,
     pub name: String,
     pub package_families: Vec<String>,
@@ -79,7 +81,7 @@ pub fn fetch(market: &str, language: &str, known_products: &HashSet<String>) -> 
         .timeout(Duration::from_secs(12))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
-    let plans = thread::scope(|scope| {
+    let (plans, pc_ids) = thread::scope(|scope| {
         let requests = PLAN_COLLECTIONS.map(|(plan, collection, subscription)| {
             let client = &client;
             scope.spawn(move || {
@@ -91,22 +93,39 @@ pub fn fetch(market: &str, language: &str, known_products: &HashSet<String>) -> 
                     ("subscriptionContext", subscription),
                 ]))
                 .with_context(|| format!("Cannot load the {plan:?} Game Pass catalog"))?;
-                collection_ids(&index, collection).map(|ids| (plan, ids))
+                let pc = collection_ids(&index, collection)?;
+                let mut ids = pc.clone();
+                if plan != Plan::Pc {
+                    // The unfiltered regional feed includes console editions.
+                    let all =
+                        get_json(client.get("https://catalog.gamepass.com/sigls/v2").query(&[
+                            ("id", collection),
+                            ("market", market),
+                            ("language", language),
+                        ]))
+                        .with_context(|| format!("Cannot load the {plan:?} Xbox catalog"))?;
+                    let all = collection_ids(&all, collection)?;
+                    anyhow::ensure!(!all.is_empty(), "Empty Xbox catalog");
+                    ids.extend(all);
+                }
+                Ok::<_, anyhow::Error>((plan, ids, pc))
             })
         });
         let mut plans: HashMap<String, Vec<Plan>> = HashMap::new();
+        let mut pc_ids = HashSet::new();
         for request in requests {
-            let (plan, ids) = request
+            let (plan, ids, pc) = request
                 .join()
                 .map_err(|_| anyhow::anyhow!("Game Pass catalog request failed"))??;
+            pc_ids.extend(pc);
             for id in ids {
                 plans.entry(id).or_default().push(plan);
             }
         }
-        Ok::<_, anyhow::Error>(plans)
+        Ok::<_, anyhow::Error>((plans, pc_ids))
     })?;
-    if plans.is_empty() || plans.len() > 2500 {
-        bail!("Unexpected PC Game Pass catalog size");
+    if pc_ids.is_empty() || plans.len() > 2500 {
+        bail!("Unexpected Game Pass catalog size");
     }
     let ids: HashSet<_> = plans.keys().cloned().collect();
     let mut sorted_ids: Vec<_> = ids.difference(known_products).map(String::as_str).collect();
@@ -131,7 +150,13 @@ pub fn fetch(market: &str, language: &str, known_products: &HashSet<String>) -> 
     if games.is_empty() && ids.is_disjoint(known_products) {
         bail!("Microsoft Store returned no Game Pass game details");
     }
-    Ok(Catalog { ids, games, plans })
+    let console_only = ids.difference(&pc_ids).cloned().collect();
+    Ok(Catalog {
+        ids,
+        games,
+        plans,
+        console_only,
+    })
 }
 
 fn get_json(request: RequestBuilder) -> Result<Value> {
@@ -155,7 +180,7 @@ fn collection_ids(index: &Value, expected: &str) -> Result<HashSet<String>> {
         .and_then(|row| row["siglId"].as_str())
         .is_some_and(|id| id.eq_ignore_ascii_case(expected))
     {
-        bail!("Microsoft did not return the PC Game Pass collection");
+        bail!("Microsoft did not return the requested Game Pass collection");
     }
     let ids: HashSet<_> = rows
         .iter()
@@ -169,13 +194,13 @@ fn collection_ids(index: &Value, expected: &str) -> Result<HashSet<String>> {
         })
         .collect::<Result<_>>()?;
     if ids.len() > 2500 {
-        bail!("Unexpected PC Game Pass catalog size");
+        bail!("Unexpected Game Pass catalog size");
     }
     Ok(ids)
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) fn fetch_owned_pc_products(
+pub(crate) fn fetch_owned_products(
     client: &Client,
     mut ids: HashSet<String>,
     market: &str,
@@ -210,7 +235,7 @@ pub(crate) fn fetch_owned_pc_products(
                     continue;
                 };
                 product.package_families = pc_package_families(value);
-                if !product.package_families.is_empty() {
+                if !product.package_families.is_empty() || product.console_only {
                     products.push(product);
                     continue;
                 }
@@ -290,6 +315,7 @@ fn parse_product(value: &Value, ids: &HashSet<String>) -> Option<Product> {
         .map(str::trim)
         .find(|title| !title.is_empty())?;
     let mut package_families = pc_package_families(value);
+    let has_pc_package = !package_families.is_empty();
     if let Some(family) = value["Properties"]["PackageFamilyName"]
         .as_str()
         .filter(|family| !family.is_empty())
@@ -298,7 +324,18 @@ fn parse_product(value: &Value, ids: &HashSet<String>) -> Option<Product> {
     }
     package_families.sort_unstable();
     package_families.dedup();
+    let console_only = !has_pc_package
+        && sku_properties(value)
+            .flat_map(|sku| sku["Packages"].as_array().into_iter().flatten())
+            .flat_map(|package| {
+                package["PlatformDependencies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+            })
+            .any(|dep| dep["PlatformName"] == "Windows.Xbox");
     Some(Product {
+        console_only,
         id,
         name: name.into(),
         package_families,
@@ -332,6 +369,10 @@ mod tests {
         });
         let product = parse_product(&value, &ids).unwrap();
         assert_eq!(product.package_families, ["example_pc"]);
+        assert!(!product.console_only);
+        value["DisplaySkuAvailabilities"][0]["Sku"]["Properties"]["Packages"][0]["PlatformDependencies"]
+            [0]["PlatformName"] = json!("Windows.Xbox");
+        assert!(parse_product(&value, &ids).unwrap().console_only);
         value["DisplaySkuAvailabilities"] = Value::Null;
         assert!(
             parse_product(&value, &ids)

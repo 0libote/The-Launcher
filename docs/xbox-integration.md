@@ -1,14 +1,16 @@
-# Xbox and PC Game Pass integration
+# Xbox and Game Pass integration
 
-On Windows, saved games appear immediately while The Launcher scans local Xbox installs and refreshes the PC Game Pass catalog in the background. Returning to the launcher checks local installs again. **Refresh library** is available in both collections.
+On Windows, saved games appear immediately while The Launcher scans local Xbox installs and refreshes the regional PC and console Game Pass catalogs in the background. Returning to the launcher checks local installs again. **Refresh library** is available in both collections.
+
+**All Xbox** combines installed games, purchases and Game Pass listings. Filter by ownership, Game Pass, PC, console only or installed games. Subscription-only listings stay out of **All games**. Console-only entries support browsing and favorites with no Windows install or launch action.
 
 ## Xbox purchases
 
-The default scan opens the Xbox app's local `AsyncCache.db` read-only. It reads product summaries and active permanent entitlements, excluding trials, shared access, subscription access and add-ons. On startup and manual refresh, uncertain PC support is checked against Microsoft's public product catalog by product ID. Console-only packages stay out of the PC shelf. A package in the catalog does not guarantee that an older product is still supported.
+The default scan opens the Xbox app's local `AsyncCache.db` read-only. It reads product summaries and active permanent entitlements, excluding trials, shared access, subscription access and add-ons. On startup and manual refresh, uncertain PC support is checked against Microsoft's public product catalog by product ID. The launcher labels console-only games separately and shows the cache date when available. A package in the catalog does not guarantee that an older product is still supported.
 
-Cache imports are additive. They cannot prove a complete or current account library and never clear prior purchases. Open the Xbox app to refresh its cache or use the signed-in sync below. Signed-in sync reconciles ownership against the returned PC games.
+Cache imports are additive. They cannot prove a complete or current account library and never clear prior purchases. Open the Xbox app to refresh its cache or use the signed-in sync below. Signed-in sync reconciles ownership against the returned games.
 
-On Windows, choose **Xbox → Sync Xbox purchases** and approve the code on Microsoft's sign-in page. The Launcher imports active PC purchases, including games you have never installed, and merges installed matches by product ID or package family. Choose **Install with Xbox** on an uninstalled purchase. Run the same action to update the saved purchase list. The import keeps account credentials in memory for that run and saves the game entries for offline browsing. It uses the Store collection route from [Xbox Owned Library](https://github.com/sharkusmanch/playnite-xbox-owned-library), which relies on an undocumented Microsoft endpoint and can change independently of The Launcher.
+On Windows, choose **Xbox → Sync Xbox purchases** and approve the code on Microsoft's sign-in page. The Launcher imports active PC and console game purchases exposed by Microsoft, including games you have never installed, and merges installed matches by product ID or package family. Choose **Install with Xbox** on an uninstalled PC purchase. Run the same action to update the saved purchase list. The import keeps account credentials in memory for that run and saves the game entries for offline browsing. It uses the Store collection route from [Xbox Owned Library](https://github.com/sharkusmanch/playnite-xbox-owned-library), which relies on an undocumented Microsoft endpoint and can change independently of The Launcher.
 
 ## Xbox installs
 
@@ -16,11 +18,11 @@ The Launcher discovers Store-signed packages for the current Windows user with a
 
 A previously discovered game opens its Microsoft Store page by product ID when the manifest provides a StoreId. A missing or all-zero ID uses a unique package family match. An unedited placeholder with the same local name can fold into a single matching catalog record. Edited copies are retained. A matched Game Pass entry opens its product page in Xbox. **Open Microsoft Store library** opens the signed-in Store library, including purchases that have never been installed on this PC. Playnite’s built-in Xbox integration includes Game Pass titles from play history, including titles a subscription no longer covers.
 
-## PC Game Pass
+## Game Pass
 
-The **Game Pass** collection shows the public regional PC catalogs for PC Game Pass, Essential, Premium, and Ultimate. Use **Plan** to see the selected tier. This includes partner listings such as EA Play for tiers that carry them. The Xbox app checks your account and can hand off installation to a partner client.
+The **Game Pass** collection shows the public regional catalogs for PC Game Pass, Essential, Premium, and Ultimate. Use **Plan** to see the selected tier. This includes partner listings such as EA Play for tiers that carry them. The Xbox app checks your account and can hand off installation to a partner client.
 
-The last successful catalog remains available offline and is checked on startup when its cache is over 24 hours old. Daily checks fetch details for newly listed products. The refresh button rechecks the full catalog immediately. Exact product IDs or package-family matches let an installed Xbox game appear in both collections as one library entry. Catalog-only titles appear under Game Pass. If a title leaves the catalog, it stops appearing in Game Pass while saved user edits and history are retained. Microsoft’s feed provides no consistent package-family match for some partner titles and bundles.
+The last successful catalog remains available offline and is checked on startup when its cache is over 24 hours old. Daily checks fetch details for newly listed products. The refresh button rechecks the full catalog immediately. Exact product IDs or package-family matches let an installed Xbox game appear in both collections as one library entry. Catalog-only titles appear under Game Pass and Xbox. Catalog membership alone never marks a game as owned. If a title leaves the catalog, it stops appearing in Game Pass while saved user edits and history are retained. Microsoft’s feed provides no consistent package-family match for some partner titles and bundles.
 
 **Install with Xbox** opens the product page in the Xbox app. Choose the install location and start the download there. After the handoff, The Launcher checks periodically for up to two hours while its window is visible. The button changes to **Play** when Windows registers a matching installed package.
 
