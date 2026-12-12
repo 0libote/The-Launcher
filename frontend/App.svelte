@@ -41,6 +41,7 @@
     identity,
     source,
     lastPlayed,
+    playtime,
     t3LightSkin,
     t3DarkSkin,
     isLegacyDefaultSkin,
@@ -225,7 +226,7 @@
   const visible = $derived(
     separate || !copies.size
       ? filtered
-      : representatives(filtered, copies, selectedKey),
+      : representatives(filtered, copies, selectedKey, sort),
   );
   const rendered = $derived(visible.slice(0, renderLimit));
   $effect(() => {
@@ -439,11 +440,14 @@
       xboxSignInCode = code;
       xboxSignInMessage = '';
       const before = library.games;
-      const count = await command<number>('xbox_owned_finish', { code });
+      const [count, times] = await command<[number, number]>(
+        'xbox_owned_finish',
+        { code },
+      );
       if (attempt !== xboxSignInGeneration) return;
       await reloadLibrary();
       fillStoreGames('Xbox', false);
-      xboxSignInMessage = `Synced ${count} Xbox ${count === 1 ? 'purchase' : 'purchases'} · ${refreshSummary(before, library.games, 'Xbox')}`;
+      xboxSignInMessage = `Synced ${count} Xbox ${count === 1 ? 'purchase' : 'purchases'} · ${refreshSummary(before, library.games, 'Xbox')} · ${times ? 'Playtime synced for ' + times + (times === 1 ? ' game' : ' games') : 'No playtime returned'}`;
     } catch (error) {
       if (attempt === xboxSignInGeneration) xboxSignInMessage = String(error);
     } finally {
@@ -1363,7 +1367,7 @@
           {#if store === 'Xbox'}
             <p class="field-hint" role="status">
               {#if xboxSignInCode}
-                Approve sign-in in your browser with code <strong
+                Approve purchases and activity sync in your browser with code <strong
                   >{xboxSignInCode}</strong
                 >.
               {:else if xboxSignInMessage}
@@ -1414,7 +1418,9 @@
               ><span class="sr-only">Sort games</span><select bind:value={sort}
                 ><option value="name">Title A–Z</option><option value="recent"
                   >Recently played</option
-                ><option value="added">Recently added</option></select
+                ><option value="playtime">Most played</option><option
+                  value="added">Recently added</option
+                ></select
               ></label
             ><label class="density-control"
               ><span class="sr-only">Cover size</span><input
@@ -1517,14 +1523,20 @@
                               : source(game)}{view === 'list'
                         ? ` / ${game.metadata.genres[0] || 'Game'}`
                         : ''}</span
-                    >{#if view !== 'list' && game.metadata.genres[0]}<span
+                    >{#if view !== 'list' && sort === 'playtime' && game.metadata.playtime_seconds != null}<span
+                        class="game-meta"
+                        >{playtime(game.metadata.playtime_seconds)} played</span
+                      >{:else if view !== 'list' && game.metadata.genres[0]}<span
                         class="game-meta"
                         aria-hidden="true">{game.metadata.genres[0]}</span
                       >{/if}
                   </div>
                   {#if view === 'list'}<span
                       class="list-last-played"
-                      aria-hidden="true">{lastPlayed(game.last_launched)}</span
+                      aria-hidden="true"
+                      >{sort === 'playtime'
+                        ? playtime(game.metadata.playtime_seconds)
+                        : lastPlayed(game.last_launched)}</span
                     >{/if}<span
                     aria-hidden="true"
                     class="installation"

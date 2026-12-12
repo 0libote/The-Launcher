@@ -34,7 +34,54 @@ pub struct ImportOptions {
 #[derive(Clone, Debug, Default)]
 pub struct ImportResult {
     pub games: Vec<SteamGame>,
+    pub activity: HashMap<u32, Activity>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Activity {
+    pub minutes: Option<u32>,
+    pub last_played: Option<u32>,
+}
+
+/// Never sum or guess between Steam profiles on a shared machine.
+pub fn local_activity(root: &Path) -> Option<HashMap<u32, Activity>> {
+    let mut files = fs::read_dir(root.join("userdata"))
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .parse::<u32>()
+                .is_ok_and(|id| id != 0)
+        })
+        .map(|entry| entry.path().join("config/localconfig.vdf"))
+        .filter(|path| path.is_file());
+    let file = files.next()?;
+    if files.next().is_some() || file.metadata().ok()?.len() > 16 * 1024 * 1024 {
+        return None;
+    }
+    let config = parse_kv(&fs::read_to_string(file).ok()?).ok()?;
+    let mut apps = &config;
+    for key in ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"] {
+        apps = find_key_ci(apps, key)?.as_obj()?;
+    }
+    Some(
+        apps.iter()
+            .filter_map(|(id, value)| {
+                let fields = value.as_obj()?;
+                let number = |key| find_key_ci(fields, key)?.as_str()?.parse::<u32>().ok();
+                Some((
+                    id.parse().ok()?,
+                    Activity {
+                        minutes: number("Playtime"),
+                        last_played: number("LastPlayed"),
+                    },
+                ))
+            })
+            .collect(),
+    )
 }
 
 /// Locate the Steam installation: the Windows registry on Windows, the
@@ -119,6 +166,7 @@ pub fn import(options: ImportOptions) -> Result<ImportResult> {
     let Some((account_id, api_key)) = account else {
         return Ok(ImportResult {
             games: sorted(local.into_values().collect()),
+            activity: local_activity(&root).unwrap_or_default(),
             warnings,
         });
     };
@@ -134,6 +182,10 @@ pub fn import(options: ImportOptions) -> Result<ImportResult> {
         ));
     }
     Ok(ImportResult {
+        activity: owned
+            .iter()
+            .map(|entry| (entry.app_id, entry.activity))
+            .collect(),
         games: merge_owned(&root, local, owned),
         warnings,
     })
@@ -418,6 +470,7 @@ fn validate_account_id(raw: &str) -> Result<u64> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct OwnedEntry {
+    activity: Activity,
     app_id: u32,
     name: String,
 }
@@ -478,6 +531,8 @@ struct OwnedInner {
 
 #[derive(Debug, Deserialize, Default)]
 struct OwnedRaw {
+    playtime_forever: Option<u32>,
+    rtime_last_played: Option<u32>,
     #[serde(default)]
     appid: u32,
     #[serde(default)]
@@ -507,6 +562,10 @@ fn parse_owned_json(text: &str) -> Result<(Vec<OwnedEntry>, usize)> {
         }
         if seen.insert(raw.appid) {
             entries.push(OwnedEntry {
+                activity: Activity {
+                    minutes: raw.playtime_forever,
+                    last_played: raw.rtime_last_played,
+                },
                 app_id: raw.appid,
                 name,
             });
@@ -757,6 +816,31 @@ mod tests {
     }
 
     #[test]
+    fn activity_reads_one_profile_and_keeps_zero_distinct_from_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("userdata/100/config");
+        fs::create_dir_all(&config).unwrap();
+        let file = config.join("localconfig.vdf");
+        fs::write(&file,r#""UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "42" { "Playtime" "0" "LastPlayed" "1234" } "43" { "Playtime" "invalid" } } } } } }"#).unwrap();
+        let stats = local_activity(temp.path()).unwrap();
+        assert_eq!(stats[&42].minutes, Some(0));
+        assert_eq!(stats[&42].last_played, Some(1234));
+        assert_eq!(stats[&43].minutes, None);
+        let second = temp.path().join("userdata/200/config");
+        fs::create_dir_all(&second).unwrap();
+        fs::copy(file, second.join("localconfig.vdf")).unwrap();
+        assert!(local_activity(temp.path()).is_none());
+        let (entries,_)=parse_owned_json(r#"{"response":{"games":[{"appid":42,"name":"Test","playtime_forever":77,"rtime_last_played":987}]}}"#).unwrap();
+        assert_eq!(
+            entries[0].activity,
+            Activity {
+                minutes: Some(77),
+                last_played: Some(987)
+            }
+        );
+    }
+
+    #[test]
     fn rejects_extreme_nesting() {
         let nested = format!("{}{}", "\"key\" {".repeat(100), "}".repeat(100));
         assert!(parse_kv(&nested).is_err());
@@ -867,6 +951,7 @@ mod tests {
         assert_eq!(
             entries,
             vec![OwnedEntry {
+                activity: Activity::default(),
                 app_id: 10,
                 name: "Alpha".into()
             }]
@@ -916,10 +1001,12 @@ mod tests {
             entries,
             vec![
                 OwnedEntry {
+                    activity: Activity::default(),
                     app_id: 10,
                     name: "Alpha".into()
                 },
                 OwnedEntry {
+                    activity: Activity::default(),
                     app_id: 20,
                     name: "Beta".into()
                 },

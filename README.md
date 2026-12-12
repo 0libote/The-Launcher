@@ -58,7 +58,7 @@ The existing data location is preserved: `%LOCALAPPDATA%\TheLauncher\data\librar
 
 The lifetime OS lock prevents competing instances. Edits save an atomic replacement before updating memory; overlapping mutations are serialized. Damaged or newer library files stop startup with a recovery error instead of being overwritten. Close the app before manual edits and keep backups.
 
-Arguments go one per line; values containing spaces stay unquoted. Launching uses argument vectors rather than shell strings and does not elevate permissions. Success means the OS accepted dispatch, not that a game finished loading. The launcher does not track playtime or running-state detection. Closing it leaves games running.
+Arguments go one per line; values containing spaces stay unquoted. Launching uses argument vectors rather than shell strings and does not elevate permissions. Success means the OS accepted dispatch, not that a game finished loading. Choose **Most played** to sort by imported playtime. Game details show playtime and achievements when available. Each store copy keeps its own history. The launcher does not time running processes. Closing it leaves games running.
 
 ## Validation and direction
 

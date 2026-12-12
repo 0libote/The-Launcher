@@ -5,6 +5,7 @@ import {
   filterGames,
   gameAction,
   identity,
+  playtime,
   isLaunchable,
   isLegacyDefaultSkin,
   legacyDefaultSkin,
@@ -15,6 +16,21 @@ import {
 } from './model';
 import { fixtureGames } from './fixtures';
 describe('library browsing', () => {
+  test('Most played puts known zero before missing activity', () => {
+    const [unknown, zero, played] = fixtureGames(3);
+    zero.metadata = { ...zero.metadata, playtime_seconds: 0 };
+    played.metadata = { ...played.metadata, playtime_seconds: 3720 };
+    expect(
+      filterGames([unknown, zero, played], 'All games', '', 'playtime'),
+    ).toEqual([played, zero, unknown]);
+    expect([undefined, 0, 50, 120, 3720].map(playtime)).toEqual([
+      'Unavailable',
+      '0 min',
+      '<1 min',
+      '2 min',
+      '1h 2m',
+    ]);
+  });
   test('legacy listings cannot duplicate a store listing or bypass a plan filter', () => {
     const [base] = fixtureGames(1);
     const legacy: Game = {

@@ -33,7 +33,7 @@ An empty/private/inaccessible account response fails explicitly instead of being
 
 On Windows, the launcher starts detected `steam.exe` with separate `-silent` and URI arguments, without a shell. Installed/legacy entries use `steam://rungameid/<id>`; known uninstalled entries use `steam://install/<id>`. Non-Windows development uses the registered protocol handler. An installation request does not record a played timestamp.
 
-Steam owns download/install and game execution. Refresh through **Import Steam** after an installation or removal to update state. Automatic installation watching, running-process tracking, and playtime synchronization are not implemented yet. Dispatch success is not proof that a game started successfully.
+Steam owns download/install and game execution. Refresh through **Import Steam** after an installation or removal to update state. Startup and local imports read playtime and last-played dates from a single Steam userdata profile. When multiple profiles are present, use account import to select the account. Account imports use the returned lifetime minutes and last-played date. A missing value preserves previous activity. Dispatch success is not proof that a game started successfully.
 
 ## Current parity limits
 
@@ -46,7 +46,7 @@ Steam owns download/install and game execution. Refresh through **Import Steam**
 | Existing-user-data preservation, local cached covers | Implemented, limited cache paths above |
 | Playnite’s embedded-browser login/session-token route | Not implemented |
 | Family Sharing, Source/GoldSrc mods, Steam shortcuts | Not implemented |
-| Account playtime, parental API filtering, achievements | Not implemented |
+| Parental API filtering, achievements | Not implemented |
 | Automatic install/uninstall/run-state watchers | Not implemented |
 
 Do not describe this version as full Playnite parity or as one-click Steam account login. A future account connection feature needs an explicit native authentication/credential-storage design; it should not silently read Steam’s cookies or extract credentials from the user’s client.

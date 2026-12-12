@@ -290,6 +290,11 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
                         {
                           ...game,
                           name: 'Uninstalled purchase',
+                          metadata: {
+                            ...game.metadata,
+                            playtime_seconds: 3720,
+                            achievements: [2, 5],
+                          },
                           target: {
                             kind: 'xbox_store',
                             product_id: '9NNM7PKZN3JF',
@@ -302,7 +307,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
                           last_launched: null,
                         },
                       ];
-                      resolve(1);
+                      resolve([1, 0]);
                     },
                   });
                 });
@@ -421,6 +426,8 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
   await expect(
     page.getByRole('button', { name: 'Install with Xbox' }),
   ).toBeVisible();
+  await expect(page.getByText('1h 2m', { exact: true })).toBeVisible();
+  await expect(page.getByText('2 / 5', { exact: true })).toBeVisible();
   const calls = await page.evaluate(
     () =>
       (

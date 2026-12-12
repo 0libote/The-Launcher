@@ -37,6 +37,8 @@ export type Target =
   // renames and platform corrections keep the same entry identity.
   | { kind: 'physical'; id: string; platform: string; format: string };
 export interface Metadata {
+  playtime_seconds?: number;
+  achievements?: [number, number];
   steam_app_id?: number | null;
   store_cover?: string;
   generated_cover?: boolean;
@@ -81,7 +83,7 @@ export type Collection =
   | 'Xbox'
   | 'Game Pass'
   | 'Hidden';
-export type Sort = 'name' | 'recent' | 'added';
+export type Sort = 'playtime' | 'name' | 'recent' | 'added';
 export interface Layout {
   navigation: 'left' | 'right' | 'hidden';
   details: 'modal' | 'right' | 'hidden';
@@ -373,6 +375,12 @@ export function filterGames(
     );
   });
   if (sort === 'name') result.sort((a, b) => a.name.localeCompare(b.name));
+  if (sort === 'playtime')
+    result.sort(
+      (a, b) =>
+        (b.metadata.playtime_seconds ?? -1) -
+          (a.metadata.playtime_seconds ?? -1) || a.name.localeCompare(b.name),
+    );
   if (sort === 'recent')
     result.sort(
       (a, b) =>
@@ -399,8 +407,19 @@ export function artSeed(name: string): number {
     ) % 6
   );
 }
+export function playtime(seconds?: number): string {
+  if (seconds == null) return 'Unavailable';
+  if (seconds > 0 && seconds < 60) return '<1 min';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return minutes + ' min';
+  return (
+    Math.floor(minutes / 60) +
+    'h' +
+    (minutes % 60 ? ' ' + (minutes % 60) + 'm' : '')
+  );
+}
 export function lastPlayed(timestamp: number | null): string {
-  if (!timestamp) return 'Not played yet';
+  if (!timestamp) return 'No date recorded';
   return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(
     new Date(timestamp * 1000),
   );

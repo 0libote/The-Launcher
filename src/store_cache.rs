@@ -22,6 +22,9 @@ pub(crate) struct Cache {
     unresolved: HashSet<String>,
     details: HashMap<String, GameMetadata>,
     installed_epic: HashSet<String>,
+    epic_seconds: HashMap<String, u64>,
+    last_played: HashMap<String, u64>,
+    title_ids: HashMap<String, String>,
 }
 
 impl Cache {
@@ -55,6 +58,42 @@ impl Cache {
         Ok(())
     }
 
+    pub fn apply_history(
+        &self,
+        library: &mut Library,
+        history: &crate::xbox_account::History,
+    ) -> usize {
+        let mut updated = 0;
+        for game in &mut library.games {
+            let product = match &game.target {
+                Target::XboxStore { product_id, .. }
+                | Target::Xbox {
+                    product_id: Some(product_id),
+                    ..
+                } => product_id.to_ascii_uppercase(),
+                _ => continue,
+            };
+            let Some(title) = history
+                .products
+                .get(&product)
+                .or_else(|| self.title_ids.get(&product))
+            else {
+                continue;
+            };
+            if let Some(&seconds) = history.seconds.get(title) {
+                game.metadata.playtime_seconds = Some(seconds);
+                updated += 1;
+            }
+            if let Some(&counts) = history.achievements.get(title) {
+                game.metadata.achievements = Some(counts);
+            }
+            game.last_launched = game
+                .last_launched
+                .max(history.last_played.get(title).copied());
+        }
+        updated
+    }
+
     pub fn apply(&self, library: &mut Library, settings: &Settings) {
         for game in &mut library.games {
             let key = match &game.target {
@@ -69,6 +108,13 @@ impl Cache {
             if matches!(game.target, Target::Epic { .. }) && self.installed_epic.contains(&key) {
                 game.installed = Some(true);
             }
+            if matches!(game.target, Target::Epic { .. }) {
+                if let Some(&seconds) = self.epic_seconds.get(&key) {
+                    game.metadata.playtime_seconds = Some(seconds);
+                }
+            } else {
+                game.last_launched = game.last_launched.max(self.last_played.get(&key).copied());
+            }
             let Some(data) = self.details.get(&key) else {
                 continue;
             };
@@ -78,6 +124,9 @@ impl Cache {
                 "Xbox"
             };
             let meta = &mut game.metadata;
+            if data.achievements.is_some() {
+                meta.achievements = data.achievements;
+            }
             if let Some(url) = &data.store_cover {
                 meta.store_cover = Some(url.clone());
             }
@@ -97,6 +146,8 @@ impl Cache {
             fill!(developers);
             fill!(publishers);
             fill!(genres);
+            fill!(features);
+            fill!(age_rating);
             fill!(release_date);
         }
     }
@@ -130,9 +181,24 @@ pub fn epic_cache(root: &Path) -> Result<Cache> {
         .context("Open the Epic library to update its cache")?;
     let library: Value = serde_json::from_str(&read(&account)?)?;
     let catalog: Value = serde_json::from_str(&read(&prod.join("catalog-cache.json"))?)?;
+    let playtime = read(&account.with_file_name("playtime-cache.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or_default();
+    let seconds: HashMap<_, _> = list(&playtime["items"])
+        .filter_map(|item| {
+            Some((
+                text(&item["artifactId"]).to_ascii_lowercase(),
+                item["totalTime"].as_u64()?,
+            ))
+        })
+        .collect();
     let mut installed = HashMap::new();
     let path = root.join("installations.jsonl");
-    let mut cache = Cache::default();
+    let mut cache = Cache {
+        epic_seconds: seconds,
+        ..Default::default()
+    };
     if path.try_exists()? {
         for line in read(&path)?.lines().filter(|l| !l.trim().is_empty()) {
             let row: Value = serde_json::from_str(line)?;
@@ -287,6 +353,53 @@ pub fn catalog_details(ids: HashSet<String>) -> Option<Cache> {
     read_summaries(&db, ids, &HashSet::new()).ok()
 }
 
+// The app also caches other players' achievements. Only use the single local profile.
+fn xbox_activity(db: &Connection, cache: &mut Cache) -> Result<HashMap<String, (usize, usize)>> {
+    let profile: String = db.query_row(
+        "SELECT min(key) FROM AsyncCache WHERE scope='user_profile' HAVING count(*)=1",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        !profile.is_empty() && profile.bytes().all(|b| b.is_ascii_digit()),
+        "Invalid Xbox profile"
+    );
+    if let Ok(raw) = db.query_row("SELECT value FROM AsyncCache WHERE scope='sidebar_mru_data' AND key=?1 AND length(value)<=1048576", [format!("locally_played_cloud_titles_cache_{profile}")], |r|r.get::<_,String>(0))
+        && let Ok(inner) = serde_json::from_str::<String>(&raw)
+        && let Ok(entries) = serde_json::from_str::<Value>(&inner) {
+        for item in list(&entries) {
+            if let Some(ms) = item["lastPlayedTime"].as_u64().filter(|&t| t>=1000) {
+                cache.last_played.insert(text(&item["productId"]).to_ascii_uppercase(),ms/1000);
+            }
+        }
+    }
+    let mut stmt=db.prepare("SELECT key,value FROM AsyncCache WHERE scope='achievements' AND key GLOB ?1 AND length(value) BETWEEN 3 AND 1048576 LIMIT 2000")?;
+    let mut rows = stmt.query([format!("achievements_{profile}_*")])?;
+    let mut result = HashMap::new();
+    while let Some(row) = rows.next()? {
+        let key: String = row.get(0)?;
+        let Some((_, id)) = key.rsplit_once('_') else {
+            continue;
+        };
+        let Ok(items) = serde_json::from_str::<Vec<Value>>(&row.get::<_, String>(1)?) else {
+            continue;
+        };
+        if items.is_empty()
+            || items
+                .iter()
+                .any(|a| a["title"]["id"] != id || !a["isUnlocked"].is_boolean())
+        {
+            continue;
+        }
+        let unlocked = items
+            .iter()
+            .filter(|a| a["isUnlocked"] == true && a["isRevoked"] != true)
+            .count();
+        result.insert(id.to_string(), (unlocked, items.len()));
+    }
+    Ok(result)
+}
+
 fn read_summaries(db: &Connection, ids: HashSet<String>, owned: &HashSet<String>) -> Result<Cache> {
     // Match the full (scope, scopeVersion, key) index on every lookup.
     let version: Option<i64> = db.query_row(
@@ -300,6 +413,7 @@ fn read_summaries(db: &Connection, ids: HashSet<String>, owned: &HashSet<String>
     )?;
     let mut cache = Cache::default();
 
+    let achievements = xbox_activity(db, &mut cache).unwrap_or_default();
     let mut ids: Vec<_> = ids.into_iter().collect();
     ids.sort_unstable();
     for id in ids {
@@ -343,9 +457,23 @@ fn read_summaries(db: &Connection, ids: HashSet<String>, owned: &HashSet<String>
                 package_families: families,
             });
         }
+        if let Some(title) = list(&p["alternateIds"]).find(|x| x["idType"] == "XBOXTITLEID") {
+            cache
+                .title_ids
+                .insert(id.clone(), text(&title["id"]).into());
+        }
         cache.details.insert(
             id,
             GameMetadata {
+                achievements: list(&p["alternateIds"])
+                    .filter(|x| x["idType"] == "XBOXTITLEID")
+                    .find_map(|x| achievements.get(text(&x["id"])).copied()),
+                age_rating: text(&p["contentRating"]["ratingId"]).replace(':', " "),
+                features: list(&p["capabilities"])
+                    .map(|x| text(&x["localizedName"]))
+                    .filter(|x| !x.is_empty())
+                    .map(String::from)
+                    .collect(),
                 description: text(&p["shortDescription"]).into(),
                 developers: one(&p["developer"]),
                 publishers: one(&p["publisher"]),
@@ -410,12 +538,18 @@ mod tests {
             ),
         )
         .unwrap();
+        fs::write(
+            account.join("playtime-cache.json"),
+            json!({"items":[{"artifactId":"GAME","totalTime":3720}]}).to_string(),
+        )
+        .unwrap();
         let cache = epic_cache(root.path()).unwrap();
         assert_eq!(cache.epic.games.len(), 1);
         let mut library = Library::default();
         crate::desktop::merge_epic_import(&mut library, &cache.epic).unwrap();
         library.games[0].metadata.developers.push("Edited".into());
         cache.apply(&mut library, &Settings::default());
+        assert_eq!(library.games[0].metadata.playtime_seconds, Some(3720));
         assert_eq!(library.games[0].metadata.developers, ["Edited"]);
         assert!(library.games[0].metadata.store_cover.is_some());
         assert_eq!(library.games[0].installed, Some(true));
@@ -423,6 +557,34 @@ mod tests {
             crate::desktop::merge_epic_import(&mut library, &cache.epic).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn achievements_only_use_the_local_profile() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE AsyncCache(scope TEXT,key TEXT,value TEXT);
+        INSERT INTO AsyncCache VALUES('user_profile','123','{}');",
+        )
+        .unwrap();
+        for (user, unlocked) in [("123", true), ("456", false)] {
+            db.execute(
+                "INSERT INTO AsyncCache VALUES('achievements',?,?)",
+                [
+                    format!("achievements_{user}_42"),
+                    json!([{"title":{"id":"42"},"isUnlocked":unlocked}]).to_string(),
+                ],
+            )
+            .unwrap();
+        }
+        let counts = xbox_activity(&db, &mut Cache::default()).unwrap();
+        assert_eq!(counts["42"], (1, 1));
+        db.execute(
+            "INSERT INTO AsyncCache VALUES('user_profile','456','{}')",
+            [],
+        )
+        .unwrap();
+        assert!(xbox_activity(&db, &mut Cache::default()).is_err());
     }
 
     #[test]

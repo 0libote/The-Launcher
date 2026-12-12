@@ -12,7 +12,11 @@ export function readBrowsing(storage: Storage, collections: Collection[]) {
     const saved = JSON.parse(storage.getItem('launcher-browsing') ?? 'null');
     if (!saved || !collections.includes(saved.collection)) return;
     const sort: Sort =
-      saved.sort === 'recent' || saved.sort === 'added' ? saved.sort : 'name';
+      saved.sort === 'playtime' ||
+      saved.sort === 'recent' ||
+      saved.sort === 'added'
+        ? saved.sort
+        : 'name';
     return {
       collection: saved.collection as Collection,
       sort,
@@ -84,6 +88,7 @@ export function representatives(
   games: Game[],
   groups: Map<Game, Game[]>,
   selectedKey: string | null,
+  sort: Sort = 'name',
 ) {
   return games.flatMap((game) => {
     const copies = groups.get(game);
@@ -91,6 +96,9 @@ export function representatives(
     if (copies[0] !== game) return [];
     return (
       copies.find((copy) => identity(copy) === selectedKey) ??
+      (sort === 'playtime' && game.metadata.playtime_seconds != null
+        ? game
+        : undefined) ??
       copies.find((copy) => copy.installed) ??
       copies.find((copy) => !isConsoleOnly(copy)) ??
       game

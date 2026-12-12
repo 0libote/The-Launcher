@@ -17,12 +17,13 @@ required-features = ["desktop"]
 
 [features]
 default = []
-desktop = ["dep:tauri", "dep:rfd", "dep:rusqlite"]
+desktop = ["dep:chrono", "dep:tauri", "dep:rfd", "dep:rusqlite"]
 custom-protocol = ["desktop", "tauri/custom-protocol"]
 
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
+chrono = { version="0.4", default-features=false, optional=true }
 directories = "6"
 fs2 = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

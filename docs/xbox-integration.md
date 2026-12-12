@@ -12,6 +12,12 @@ Cache imports are additive. They cannot prove a complete or current account libr
 
 On Windows, choose **Xbox → Sync Xbox purchases** and approve the code on Microsoft's sign-in page. The Launcher imports active PC and console game purchases exposed by Microsoft, including games you have never installed, and merges installed matches by product ID or package family. Choose **Install with Xbox** on an uninstalled PC purchase. Run the same action to update the saved purchase list. The import keeps account credentials in memory for that run and saves the game entries for offline browsing. It uses the Store collection route from [Xbox Owned Library](https://github.com/sharkusmanch/playnite-xbox-owned-library), which relies on an undocumented Microsoft endpoint and can change independently of The Launcher.
 
+## Xbox activity
+
+The Xbox app cache supplies features, content ratings, recent cloud play dates and achievement counts where available. Achievement imports require a single local profile and use only its records.
+
+**Sync Xbox purchases** also requests title history and MinutesPlayed from Xbox Live during the same sign-in. Matching uses Store product IDs and Xbox title IDs. Missing stats keep existing playtime, and an unavailable history service does not prevent purchase sync. Activity alone never adds purchases. Use **Most played** to sort by reported time. An unavailable value means no total is recorded for that copy.
+
 ## Xbox installs
 
 The Launcher discovers Store-signed packages for the current Windows user with a registered Start menu app and evidence of a game installation in Gaming Services or a `MicrosoftGame.config` manifest. It uses the registered Windows app ID and the localized Start menu name. Games launch through `shell:AppsFolder\<PackageFamilyName>!<AppId>`. This covers modern Xbox PC titles and avoids adding unrelated Store apps. Older packages without these game markers can still require manual addition. Existing library entries keep their edits and history.

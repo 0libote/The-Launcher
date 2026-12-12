@@ -15,6 +15,10 @@ use std::{
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameMetadata {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playtime_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub achievements: Option<(usize, usize)>,
     pub steam_app_id: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store_cover: Option<String>,

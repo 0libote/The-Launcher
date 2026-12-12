@@ -724,6 +724,26 @@ fn steam_handle(app_id: u32) -> String {
     format!("steam:{app_id}")
 }
 
+fn apply_steam_activity(
+    library: &mut Library,
+    activity: &std::collections::HashMap<u32, steam::Activity>,
+) {
+    for game in &mut library.games {
+        let Target::Steam { app_id } = game.target else {
+            continue;
+        };
+        let Some(stats) = activity.get(&app_id) else {
+            continue;
+        };
+        if let Some(minutes) = stats.minutes {
+            game.metadata.playtime_seconds = Some(u64::from(minutes) * 60);
+        }
+        game.last_launched = game
+            .last_launched
+            .max(stats.last_played.filter(|&t| t > 0).map(u64::from));
+    }
+}
+
 /// Fold a Steam scan into the library. A clean scan refreshes installed
 /// flags; a warned scan preserves them conservatively. Names, favorites,
 /// and other user data are never overwritten.
@@ -761,6 +781,7 @@ pub fn merge_steam_import(library: &mut Library, imported: &steam::ImportResult)
         })?;
         added += 1;
     }
+    apply_steam_activity(library, &imported.activity);
     Ok(added)
 }
 
@@ -1524,6 +1545,7 @@ mod tests {
             .unwrap();
         // Warned scan: existing flags stay, new games still land.
         let warned = steam::ImportResult {
+            activity: Default::default(),
             games: vec![steam::SteamGame {
                 app_id: 1,
                 name: "Upstream Name".into(),
@@ -1542,6 +1564,7 @@ mod tests {
         let cover = dir.path().join("cover.png");
         fs::write(&cover, "placeholder").unwrap();
         let clean = steam::ImportResult {
+            activity: Default::default(),
             games: vec![
                 steam::SteamGame {
                     app_id: 1,
@@ -2192,8 +2215,13 @@ mod bridge {
     /// their files are left unchanged until an explicit save.
     pub fn load_app_state(data_dir: &Path) -> Result<AppState> {
         let paths = AppPaths::new(data_dir.to_path_buf());
-        let library = Library::load(&paths.library)
+        let mut library = Library::load(&paths.library)
             .with_context(|| format!("Unable to load {}", paths.library.display()))?;
+        if let Ok(root) = steam::installation_path()
+            && let Some(activity) = steam::local_activity(&root)
+        {
+            apply_steam_activity(&mut library, &activity);
+        }
         let mut startup_warnings = Vec::new();
         let workspace = match Workspace::load(&paths.workspace) {
             Ok(workspace) => workspace,
@@ -2804,7 +2832,7 @@ mod bridge {
         code: String,
         market: String,
         language: String,
-    ) -> Result<usize, String> {
+    ) -> Result<(usize, usize), String> {
         let sign_in = state
             .xbox_sign_in
             .lock()
@@ -2827,20 +2855,29 @@ mod bridge {
             return Err("Xbox sign-in cancelled".into());
         }
         *current = None;
-        let products = imported.map_err(fail)?.map_err(fail)?;
+        let (products, history) = imported.map_err(fail)?.map_err(fail)?;
         let count = products.len();
         let settings = settings_load(state.clone())?;
-        persist_library_result(&state, move |library| {
-            let details =
-                store_cache::catalog_details(products.iter().map(|p| p.id.clone()).collect());
-            let added = merge_xbox_purchases(library, products)?;
-            if let Some(details) = details {
-                details.apply(library, &settings);
-            }
-            Ok(added)
+        let (_, updated) = persist_library_result(&state, move |library| {
+            merge_xbox_purchases(library, products)?;
+            let ids = library
+                .games
+                .iter()
+                .filter_map(|game| match &game.target {
+                    Target::XboxStore { product_id, .. }
+                    | Target::Xbox {
+                        product_id: Some(product_id),
+                        ..
+                    } => Some(product_id.to_ascii_uppercase()),
+                    _ => None,
+                })
+                .collect();
+            let details = store_cache::catalog_details(ids).unwrap_or_default();
+            details.apply(library, &settings);
+            Ok(details.apply_history(library, &history))
         })
         .await?;
-        Ok(count)
+        Ok((count, updated))
     }
 
     #[tauri::command]

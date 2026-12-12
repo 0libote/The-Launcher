@@ -5,6 +5,8 @@
     gamePassPlans,
     isLaunchable,
     lastPlayed,
+    playtime,
+    isConsoleOnly,
     source,
   } from '../lib/model';
   import ArtworkImage from './ArtworkImage.svelte';
@@ -135,6 +137,20 @@
             <dd>{game.target.format}</dd>
           </div>
         {/if}
+        {#if game.target.kind !== 'physical'}
+          <div>
+            <dt>Playtime</dt>
+            <dd>{playtime(game.metadata.playtime_seconds)}</dd>
+          </div>
+        {/if}
+        {#if game.metadata.achievements}
+          <div>
+            <dt>Achievements</dt>
+            <dd>
+              {game.metadata.achievements[0]} / {game.metadata.achievements[1]}
+            </dd>
+          </div>
+        {/if}
         <div>
           <dt>Last played</dt>
           <dd>{lastPlayed(game.last_launched)}</dd>
@@ -144,11 +160,13 @@
           <dd>
             {game.target.kind === 'physical'
               ? 'Physical copy'
-              : game.installed === true
-                ? 'Installed'
-                : game.installed === false
-                  ? 'Not installed'
-                  : 'Not checked'}
+              : isConsoleOnly(game)
+                ? 'Console only'
+                : game.installed === true
+                  ? 'Installed'
+                  : game.installed === false
+                    ? 'Not installed'
+                    : 'Not checked'}
           </dd>
         </div>
         {#if game.metadata.critic_score !== null}<div>

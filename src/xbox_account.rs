@@ -21,7 +21,7 @@ fn owned_id(item: &Value) -> Option<String> {
 }
 
 #[cfg(feature = "desktop")]
-pub use device::SignIn;
+pub use device::{History, SignIn};
 
 #[cfg(feature = "desktop")]
 mod device {
@@ -33,12 +33,101 @@ mod device {
     use serde::Deserialize;
     use serde_json::{Value, json};
     use std::{
-        collections::HashSet,
+        collections::{HashMap, HashSet},
         io::Read,
         sync::atomic::{AtomicBool, Ordering},
         thread,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
+
+    #[derive(Default)]
+    pub struct History {
+        pub last_played: HashMap<String, u64>,
+        pub seconds: HashMap<String, u64>,
+        pub achievements: HashMap<String, (usize, usize)>,
+        pub products: HashMap<String, String>,
+    }
+
+    fn parse_history(body: &Value) -> History {
+        let mut history = History::default();
+        for game in body["titles"].as_array().into_iter().flatten().take(10000) {
+            if game["type"] != "Game" {
+                continue;
+            }
+            let Some(id) = game["titleId"]
+                .as_str()
+                .filter(|id| id.parse::<u32>().is_ok())
+            else {
+                continue;
+            };
+            if let Some(product) = game["productId"]
+                .as_str()
+                .filter(|p| game_pass::valid_product_id(p))
+            {
+                history
+                    .products
+                    .insert(product.to_ascii_uppercase(), id.into());
+            }
+            if let Some(date) = game["titleHistory"]["lastTimePlayed"].as_str()
+                && let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(date)
+                && parsed.timestamp() > 0
+            {
+                history
+                    .last_played
+                    .insert(id.into(), parsed.timestamp() as u64);
+            }
+            let a = &game["achievement"];
+            if let (Some(n), Some(total)) = (
+                a["currentAchievements"].as_u64(),
+                a["totalAchievements"].as_u64(),
+            ) && total > 0
+                && n <= total
+                && total <= 100000
+            {
+                history
+                    .achievements
+                    .insert(id.into(), (n as usize, total as usize));
+            }
+        }
+        history
+    }
+
+    fn read_minutes(body: &Value, xuid: &str, history: &mut History) {
+        for group in std::iter::once(body).chain(body["groups"].as_array().into_iter().flatten()) {
+            for list in std::iter::once(group).chain(
+                [
+                    "statlistscollection",
+                    "statListsCollection",
+                    "statlistcollection",
+                ]
+                .into_iter()
+                .flat_map(|k| group[k].as_array().into_iter().flatten()),
+            ) {
+                for stat in list["stats"].as_array().into_iter().flatten() {
+                    if stat["name"] != "MinutesPlayed"
+                        || stat["xuid"].as_str().is_some_and(|user| user != xuid)
+                    {
+                        continue;
+                    }
+                    let Some(id) = stat["titleid"]
+                        .as_str()
+                        .or_else(|| stat["titleId"].as_str())
+                    else {
+                        continue;
+                    };
+                    let value = &stat["value"];
+                    if history.last_played.contains_key(id)
+                        && let Some(minutes) = value
+                            .as_u64()
+                            .or_else(|| value.as_str()?.parse().ok())
+                            .filter(|&n| n <= u32::MAX as u64)
+                    {
+                        history.seconds.insert(id.into(), minutes * 60);
+                    }
+                }
+            }
+        }
+    }
 
     const CLIENT: &str = "1f907974-e22b-4810-a9de-d9647380c97e";
     const DEVICE: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode";
@@ -111,7 +200,7 @@ mod device {
             Ok(())
         }
 
-        pub fn import(&self, market: &str, language: &str) -> Result<Vec<Product>> {
+        pub fn import(&self, market: &str, language: &str) -> Result<(Vec<Product>, History)> {
             let client = client()?;
             let access = self.wait_for_approval(&client)?;
             let user = xbox_token(
@@ -143,9 +232,53 @@ mod device {
             let auth = format!("XBL3.0 x={hash};{token}");
             let ids = self.collection(&client, &auth, xuid, market)?;
             self.check_cancelled()?;
-            game_pass::fetch_owned_products(&client, ids, market, language, || {
+            let products = game_pass::fetch_owned_products(&client, ids, market, language, || {
                 self.check_cancelled()
-            })
+            })?;
+            self.check_cancelled()?;
+            let history = self.history(&client, &claims, xuid).unwrap_or_default();
+            self.check_cancelled()?;
+            Ok((products, history))
+        }
+
+        fn history(&self, client: &Client, claims: &Value, xuid: &str) -> Result<History> {
+            let hash = claim(&claims["DisplayClaims"]["xui"][0], "uhs")?;
+            let token = claim(claims, "Token")?;
+            let authorize = |request: RequestBuilder| {
+                request
+                    .header("x-xbl-contract-version", "2")
+                    .header("Authorization", format!("XBL3.0 x={hash};{token}"))
+            };
+            let (status,body)=response(authorize(client.get(format!("https://titlehub.xboxlive.com/users/xuid({xuid})/titles/titleHistory/decoration/Achievement,ProductId?maxItems=10000"))))?;
+            ensure!(
+                status.is_success() && body["xuid"].as_str().is_none_or(|user| user == xuid),
+                "Xbox activity unavailable"
+            );
+            let mut history = parse_history(&body);
+            let titles: Vec<_> = history.last_played.keys().cloned().collect();
+            let start = Instant::now();
+            for batch in titles.chunks(50) {
+                self.check_cancelled()?;
+                if start.elapsed() > Duration::from_secs(30) {
+                    break;
+                }
+                let stats: Vec<_> = batch
+                    .iter()
+                    .map(|id| json!({"name":"MinutesPlayed","titleId":id}))
+                    .collect();
+                let request = json_request(
+                    authorize(client.post("https://userstats.xboxlive.com/batch")),
+                    json!({"arrangebyfield":"xuid","xuids":[xuid],"stats":stats}),
+                );
+                let Ok((status, body)) = response(request) else {
+                    break;
+                };
+                if !status.is_success() {
+                    break;
+                }
+                read_minutes(&body, xuid, &mut history);
+            }
+            Ok(history)
         }
 
         fn wait_for_approval(&self, client: &Client) -> Result<String> {
@@ -248,6 +381,25 @@ mod device {
             }
             bail!("Microsoft returned too many Xbox library pages")
         }
+    }
+
+    #[test]
+    fn xbox_activity_matches_the_signed_in_player_and_played_titles() {
+        let mut history = parse_history(
+            &json!({"titles":[{"type":"Game","titleId":"42","productId":"9TESTGAME001","titleHistory":{"lastTimePlayed":"2025-01-01T00:00:00Z"},"achievement":{"currentAchievements":3,"totalAchievements":7}}]}),
+        );
+        read_minutes(
+            &json!({"statlistscollection":[{"stats":[
+                {"titleid":"42","name":"MinutesPlayed","value":"91","xuid":"55"},
+                {"titleid":"42","name":"MinutesPlayed","value":1,"xuid":"66"},
+                {"titleid":"83","name":"MinutesPlayed","value":12}
+            ]}]}),
+            "55",
+            &mut history,
+        );
+        assert_eq!(history.seconds, HashMap::from([("42".into(), 5460)]));
+        assert_eq!(history.achievements["42"], (3, 7));
+        assert_eq!(history.last_played["42"], 1735689600);
     }
 
     fn client() -> Result<Client> {
