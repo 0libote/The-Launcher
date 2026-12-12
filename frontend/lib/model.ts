@@ -215,8 +215,7 @@ export function source(game: Game): string {
   }[game.target.kind];
 }
 
-export type XboxFilter =
-  'all' | 'owned' | 'pass' | 'console' | 'pc' | 'installed';
+export type XboxFilter = 'all' | 'owned' | 'console' | 'pc' | 'installed';
 export function isConsoleOnly(game: Game) {
   return game.target.kind === 'xbox_store' && game.target.console_only === true;
 }
@@ -336,9 +335,9 @@ export function filterGames(
       return false;
     if (
       game.target.kind === 'xbox_store' &&
-      (collection === 'All games' ||
-        (collection === 'Xbox' && !game.target.game_pass)) &&
-      !game.target.package_id &&
+      (collection === 'All games' || collection === 'Xbox') &&
+      (!game.target.package_id ||
+        (collection === 'Xbox' && game.target.game_pass)) &&
       !game.target.account_owned
     )
       return false;
@@ -352,11 +351,6 @@ export function filterGames(
       if (
         xboxFilter === 'owned' &&
         (target.kind !== 'xbox_store' || !target.account_owned)
-      )
-        return false;
-      if (
-        xboxFilter === 'pass' &&
-        (target.kind !== 'xbox_store' || !target.game_pass)
       )
         return false;
       if (xboxFilter === 'console' && !isConsoleOnly(game)) return false;

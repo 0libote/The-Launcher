@@ -259,7 +259,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
                         },
                         {
                           ...game,
-                          name: 'Console adventure',
+                          name: 'Catalog game (Xbox One)',
                           installed: false,
                           last_launched: null,
                           target: {
@@ -339,6 +339,22 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
     exact: true,
   });
   await expect(catalogGame).toBeVisible();
+  const consoleGame = page.getByRole('button', {
+    name: 'Catalog game (Xbox One)',
+    exact: true,
+  });
+  await expect(consoleGame).toHaveCount(0);
+  await catalogGame.click();
+  await page
+    .getByRole('combobox', { name: 'Store copy' })
+    .selectOption('xbox-store:ABCD12340001');
+  await expect(
+    page.getByRole('button', { name: 'Console only', exact: true }),
+  ).toBeDisabled();
+  await page
+    .getByRole('combobox', { name: 'Store copy' })
+    .selectOption('xbox-store:9P8LR42PTRGJ');
+  await page.getByRole('button', { name: 'Close dialog' }).click();
   await page.getByRole('button', { name: 'Import games' }).click();
   const dialog = page.getByRole('dialog');
   await dialog
@@ -387,18 +403,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
     .getByRole('button', { name: /\bXbox\b/ })
     .click();
   const filter = page.getByRole('combobox', { name: 'Xbox filter' });
-  const consoleGame = page.getByRole('button', {
-    name: 'Console adventure',
-    exact: true,
-  });
-  await expect(consoleGame).toBeVisible();
-  await filter.selectOption('console');
   await expect(catalogGame).toHaveCount(0);
-  await consoleGame.click();
-  await expect(
-    page.getByRole('button', { name: 'Console only', exact: true }),
-  ).toBeDisabled();
-  await page.getByRole('button', { name: 'Close dialog' }).click();
   await filter.selectOption('owned');
   await expect(consoleGame).toHaveCount(0);
   await page

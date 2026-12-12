@@ -20,6 +20,7 @@
   } from './lib/api';
   import {
     groupCopies,
+    copyPlatform,
     representatives,
     readBrowsing,
     refreshSummary,
@@ -271,7 +272,14 @@
   const count = (name: Collection) => {
     const games = filterGames(library.games, name, '', 'added');
     return separate ||
-      !['All games', 'Favorites', 'Recently played', 'Hidden'].includes(name)
+      ![
+        'All games',
+        'Favorites',
+        'Recently played',
+        'Hidden',
+        'Xbox',
+        'Game Pass',
+      ].includes(name)
       ? games.length
       : representatives(games, groupCopies(games), null).length;
   };
@@ -406,8 +414,6 @@
               month: 'short',
               year: 'numeric',
             });
-          if (force && !storeScanning['Game Pass'])
-            await refreshStore('Game Pass', true);
         }
         await reloadLibrary();
         fillStoreGames(store, force);
@@ -1284,7 +1290,7 @@
                   : collection === 'Game Pass'
                     ? 'PC and console catalogs. Xbox checks your subscription.'
                     : collection === 'Xbox' && windowsDesktop
-                      ? 'Installed games, purchases and Game Pass. Sync Xbox purchases for the latest account library.'
+                      ? 'Your Xbox purchases and installs. Find subscription games in Game Pass.'
                       : collection === 'Epic' && windowsDesktop
                         ? 'Games from Epic’s local library cache. Epic confirms access when you install.'
                         : 'A little less searching. A little more playing.'}
@@ -1365,11 +1371,6 @@
               {:else if ownershipDate}
                 Xbox ownership cache dated {ownershipDate}.
               {/if}
-              {#if storeScanning['Game Pass']}
-                Refreshing Game Pass...
-              {:else if storeMessage['Game Pass'] && storeMessage['Game Pass'] !== 'No library changes'}
-                Game Pass: {storeMessage['Game Pass']}
-              {/if}
             </p>
           {/if}
         {/if}
@@ -1399,7 +1400,6 @@
                 <select bind:value={xboxFilter}>
                   <option value="all">All Xbox</option>
                   <option value="owned">Owned</option>
-                  <option value="pass">Game Pass</option>
                   <option value="console">Console only</option>
                   <option value="pc">PC</option>
                   <option value="installed">Installed</option>
@@ -1507,7 +1507,7 @@
                       >{game.target.kind === 'physical'
                         ? game.target.platform
                         : !separate && copies.has(game)
-                          ? copies.get(game)?.map(source).join(' · ')
+                          ? copies.get(game)?.map(copyPlatform).join(' · ')
                           : game.target.kind === 'xbox_store' &&
                               game.target.account_owned
                             ? 'Xbox / Owned'
@@ -1634,11 +1634,13 @@
       >
         {#each copies.get(game) ?? [] as copy}
           <option value={identity(copy)}
-            >{source(copy)} · {copy.installed === true
-              ? 'Installed'
-              : copy.installed === false
-                ? 'Not installed'
-                : 'Not checked'}</option
+            >{copyPlatform(copy)} · {isConsoleOnly(copy)
+              ? 'Browse only'
+              : copy.installed === true
+                ? 'Installed'
+                : copy.installed === false
+                  ? 'Not installed'
+                  : 'Not checked'}</option
           >
         {/each}
       </select>

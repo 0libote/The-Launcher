@@ -81,3 +81,33 @@ test('Game Pass membership and local Xbox installation change independently', ()
   );
   expect(refreshSummary([listed], [], 'Game Pass')).toBe('1 left Game Pass');
 });
+
+test('Xbox platform variants share one card without merging different editions', () => {
+  const product = (name: string, id: string, console_only: boolean): Game => ({
+    ...base,
+    name,
+    installed: false,
+    target: {
+      kind: 'xbox_store',
+      product_id: id,
+      package_id: null,
+      package_families: [],
+      game_pass: true,
+      console_only,
+    },
+  });
+  const one = product('Football\u2122 26 Xbox One', 'one', true);
+  const series = product('Football 26 Xbox Series X|S', 'series', true);
+  const pc = product('Football 26 (PC)', 'pc', false);
+  const deluxe = product('Football 26 Deluxe', 'deluxe', false);
+  const games = [one, series, pc, deluxe];
+  const groups = groupCopies(games);
+  expect(representatives(games, groups, null)).toEqual([pc, deluxe]);
+  expect(representatives(games, groups, identity(series))).toEqual([
+    series,
+    deluxe,
+  ]);
+  expect(
+    groupCopies([one, pc, product('Football 26', 'other', false)]).size,
+  ).toBe(0);
+});

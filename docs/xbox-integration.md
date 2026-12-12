@@ -2,7 +2,7 @@
 
 On Windows, saved games appear immediately while The Launcher scans local Xbox installs and refreshes the regional PC and console Game Pass catalogs in the background. Returning to the launcher checks local installs again. **Refresh library** is available in both collections.
 
-**All Xbox** combines installed games, purchases and Game Pass listings. Filter by ownership, Game Pass, PC, console only or installed games. Subscription-only listings stay out of **All games**. Console-only entries support browsing and favorites with no Windows install or launch action.
+**Xbox** shows purchases and local Xbox installs outside the subscription catalog. **Game Pass** shows the regional catalog, including installed subscription games. Purchases in the catalog appear on both shelves. Each shelf refreshes independently. Matching PC and console versions share a card. Use **Store copy** to switch versions or **Show store copies separately** to see each listing. Console-only entries support browsing and favorites with no Windows install or launch action.
 
 ## Xbox purchases
 
@@ -22,7 +22,7 @@ A previously discovered game opens its Microsoft Store page by product ID when t
 
 The **Game Pass** collection shows the public regional catalogs for PC Game Pass, Essential, Premium, and Ultimate. Use **Plan** to see the selected tier. This includes partner listings such as EA Play for tiers that carry them. The Xbox app checks your account and can hand off installation to a partner client.
 
-The last successful catalog remains available offline and is checked on startup when its cache is over 24 hours old. Daily checks fetch details for newly listed products. The refresh button rechecks the full catalog immediately. Exact product IDs or package-family matches let an installed Xbox game appear in both collections as one library entry. Catalog-only titles appear under Game Pass and Xbox. Catalog membership alone never marks a game as owned. If a title leaves the catalog, it stops appearing in Game Pass while saved user edits and history are retained. Microsoft’s feed provides no consistent package-family match for some partner titles and bundles.
+The last successful catalog remains available offline and is checked on startup when its cache is over 24 hours old. Daily checks fetch details for newly listed products. The refresh button rechecks the full catalog immediately. Product IDs and package families link installed games to catalog records. Catalog-only titles appear under Game Pass. Catalog membership alone never marks a game as owned. If a title leaves the catalog, it stops appearing in Game Pass while saved user edits and history are retained. Microsoft’s feed provides no consistent package-family match for some partner titles and bundles.
 
 **Install with Xbox** opens the product page in the Xbox app. Choose the install location and start the download there. After the handoff, The Launcher checks periodically for up to two hours while its window is visible. The button changes to **Play** when Windows registers a matching installed package.
 

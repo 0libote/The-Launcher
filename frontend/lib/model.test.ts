@@ -43,7 +43,7 @@ describe('library browsing', () => {
       legacy,
     ]);
   });
-  test('Xbox shows subscription games and keeps console listings browse-only', () => {
+  test('Xbox separates subscription games and keeps console listings browse-only', () => {
     const [base] = fixtureGames(1);
     const consoleGame: Game = {
       ...base,
@@ -66,18 +66,16 @@ describe('library browsing', () => {
         package_id: null,
         package_families: [],
         account_owned: true,
-        game_pass: false,
+        game_pass: true,
       },
     };
     const games = [consoleGame, owned];
-    expect(filterGames(games, 'Xbox', '', 'name')).toHaveLength(2);
+    expect(filterGames(games, 'Xbox', '', 'name')).toEqual([owned]);
+    expect(filterGames(games, 'Game Pass', '', 'name')).toHaveLength(2);
     expect(filterGames(games, 'All games', '', 'name')).toEqual([owned]);
     expect(
       filterGames(games, 'Xbox', '', 'name', false, 'all', 'console'),
-    ).toEqual([consoleGame]);
-    expect(
-      filterGames(games, 'Xbox', '', 'name', false, 'all', 'pass'),
-    ).toEqual([consoleGame]);
+    ).toEqual([]);
     expect(
       filterGames(games, 'Xbox', '', 'name', false, 'all', 'owned'),
     ).toEqual([owned]);

@@ -1,5 +1,6 @@
 import {
   identity,
+  isConsoleOnly,
   source,
   type Collection,
   type Game,
@@ -29,18 +30,42 @@ export function readBrowsing(storage: Storage, collections: Collection[]) {
   }
 }
 
+// Keep edition names and sequel numbers when matching platform variants.
+function copyTitle(game: Game) {
+  const title = game.name.trim().toLowerCase();
+  if (game.target.kind !== 'xbox_store') return title;
+  return (
+    title
+      .replace(/[\u00ae\u2122\u00a9]/g, '')
+      .replace(
+        /(?:\s+|\s*[-:\u2013]\s*|\s*\()(?:for )?(?:windows(?: 10)?(?: edition)?|pc|xbox one|xbox series x\|s)\)?$/,
+        '',
+      )
+      .trim() || title
+  );
+}
+
+export function copyPlatform(game: Game) {
+  if (game.target.kind !== 'xbox_store') return source(game);
+  if (!isConsoleOnly(game)) return 'Xbox PC';
+  return game.name.match(/Xbox (?:One|Series X\|S)/i)?.[0] ?? 'Xbox console';
+}
+
 export function groupCopies(games: Game[]) {
   const titles = new Map<string, Game[]>();
   for (const game of games) {
     if (!['Steam', 'Epic', 'Xbox'].includes(source(game))) continue;
-    const title = game.name.trim().toLowerCase();
+    const title = copyTitle(game);
     const copies = titles.get(title);
     if (copies) copies.push(game);
     else titles.set(title, [game]);
   }
   const groups = new Map<Game, Game[]>();
   for (const copies of titles.values()) {
-    if (copies.length < 2 || new Set(copies.map(source)).size !== copies.length)
+    if (
+      copies.length < 2 ||
+      new Set(copies.map(copyPlatform)).size !== copies.length
+    )
       continue;
     const ids = copies
       .map((game) =>
@@ -67,6 +92,7 @@ export function representatives(
     return (
       copies.find((copy) => identity(copy) === selectedKey) ??
       copies.find((copy) => copy.installed) ??
+      copies.find((copy) => !isConsoleOnly(copy)) ??
       game
     );
   });
