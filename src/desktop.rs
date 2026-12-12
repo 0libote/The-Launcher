@@ -960,6 +960,32 @@ fn upsert_xbox_store_products(
     Ok(added)
 }
 
+pub fn merge_gamepass_import(library: &mut Library, imported: Vec<Game>) -> Result<usize> {
+    let mut added = 0;
+    for game in imported {
+        let handle = game.handle();
+        if let Some(existing) = library
+            .games
+            .iter_mut()
+            .find(|entry| entry.handle() == handle)
+        {
+            existing.installed = Some(false);
+            existing
+                .metadata
+                .tags
+                .retain(|tag| !tag.starts_with("Game Pass ("));
+            existing.metadata.tags.extend(game.metadata.tags);
+            if existing.metadata.publishers.is_empty() {
+                existing.metadata.publishers = game.metadata.publishers;
+            }
+            continue;
+        }
+        library.add(game)?;
+        added += 1;
+    }
+    Ok(added)
+}
+
 /// Attach a requested metadata match without changing launch identity or
 /// overwriting a match chosen while the download was in flight.
 pub fn apply_metadata_result(
@@ -1200,7 +1226,7 @@ mod tests {
         fs::write(cache.join("fedcba9876543210.png"), "referenced").unwrap();
         fs::write(cache.join("notes.txt"), "not cache-named").unwrap();
         fs::write(cache.join("0123456789abc.png"), "wrong length").unwrap();
-        fs::write(cache.join("0123456789ABCDEF.png"), "uppercase").unwrap();
+        fs::write(cache.join("FEDCBA9876543210.png"), "uppercase").unwrap();
         fs::create_dir_all(cache.join("nested")).unwrap();
         fs::write(cache.join("nested").join("aaaaaaaaaaaaaaaa.png"), "nested").unwrap();
         let library = cover_library(Some(cache.join("fedcba9876543210.png")));
@@ -1211,7 +1237,7 @@ mod tests {
         assert!(cache.join("fedcba9876543210.png").is_file());
         assert!(cache.join("notes.txt").is_file());
         assert!(cache.join("0123456789abc.png").is_file());
-        assert!(cache.join("0123456789ABCDEF.png").is_file());
+        assert!(cache.join("FEDCBA9876543210.png").is_file());
         assert!(cache.join("nested").join("aaaaaaaaaaaaaaaa.png").is_file());
     }
 
@@ -1936,6 +1962,7 @@ pub use bridge::*;
 #[cfg(feature = "desktop")]
 mod bridge {
     use super::*;
+    use crate::gamepass;
     use crate::launch::LaunchPlan;
     use std::{
         fs,
@@ -2359,6 +2386,7 @@ mod bridge {
                     uri.clone()
                 }
                 LaunchPlan::Xbox(moniker) => moniker.clone(),
+                LaunchPlan::GamePass(uri) => uri.clone(),
             };
             // Reap executable children on a detached thread so the launcher
             // never collects zombies and never waits on games.
@@ -2633,6 +2661,40 @@ mod bridge {
             .await
             .map_err(fail)?
             .map_err(|error| format!("Cannot open the {store} library: {error}"))
+    }
+
+    #[tauri::command]
+    pub async fn import_gamepass(
+        state: State<'_, AppState>,
+        market: String,
+    ) -> Result<ImportReport, String> {
+        let imported = tauri::async_runtime::spawn_blocking(move || gamepass::import(&market))
+            .await
+            .map_err(|error| format!("Background task failed: {error}"))?
+            .map_err(fail)?;
+        let _write = state.write_gate.lock().await;
+        let (snapshot, paths) = snapshot(&state)?;
+        let (next, added) =
+            tauri::async_runtime::spawn_blocking(move || -> Result<(Library, usize)> {
+                let mut next = snapshot;
+                let added = merge_gamepass_import(&mut next, imported)?;
+                next.save(&paths.library)?;
+                Ok((next, added))
+            })
+            .await
+            .map_err(|error| format!("Background task failed: {error}"))?
+            .map_err(fail)?;
+        let total = next.games.len();
+        state
+            .inner
+            .lock()
+            .map_err(|_| "Application state is unavailable".to_string())?
+            .library = next;
+        Ok(ImportReport {
+            added,
+            warnings: vec![],
+            total,
+        })
     }
 
     // --- Metadata ---

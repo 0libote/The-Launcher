@@ -86,6 +86,10 @@
       : 'Physical copies cannot be launched'}
     onclick={play}><Icon name={action.icon} />{action.label}</Button
   >
+  {#if game.target.kind === 'game_pass'}<p class="field-hint">
+      Catalog listing only. The Xbox app checks your subscription and whether
+      this game is available on your plan.
+    </p>{/if}
   <div class="detail-columns">
     <div class="detail-main">
       <h3 class="detail-section">About</h3>

@@ -60,6 +60,7 @@ fn run() -> Result<()> {
             the_launcher::desktop::import_epic,
             the_launcher::desktop::import_xbox,
             the_launcher::desktop::import_game_pass,
+            the_launcher::desktop::import_gamepass,
             the_launcher::desktop::xbox_owned_begin,
             the_launcher::desktop::xbox_owned_finish,
             the_launcher::desktop::xbox_owned_cancel,

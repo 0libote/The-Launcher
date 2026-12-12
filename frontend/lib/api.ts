@@ -35,6 +35,8 @@ function handle(target: Target): string {
       return `xbox:${asciiLower(target.package_id)}`;
     case 'xbox_store':
       return `xbox-store:${target.product_id.toUpperCase()}`;
+    case 'game_pass':
+      return `gamepass:${asciiLower(target.product_id)}`;
     case 'physical':
       return `physical:${asciiLower(target.id)}`;
     case 'executable':
@@ -160,6 +162,12 @@ export async function command<T = unknown>(
       break;
     case 'import_games': {
       const source = args.source as string;
+      if (source === 'gamepass') {
+        result = await native('import_gamepass', {
+          market: args.market ?? 'GB',
+        });
+        break;
+      }
       const input =
         source === 'steam'
           ? {

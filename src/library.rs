@@ -47,6 +47,9 @@ pub enum Target {
         platform: String,
         format: String,
     },
+    GamePass {
+        product_id: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -84,6 +87,9 @@ impl Game {
             Target::Physical { id, .. } => {
                 format!("physical:{}", id.to_ascii_lowercase())
             }
+            Target::GamePass { product_id } => {
+                format!("gamepass:{}", product_id.to_ascii_lowercase())
+            }
             Target::Executable { path, .. } => {
                 let text = path.to_string_lossy();
                 if cfg!(windows) {
@@ -101,6 +107,7 @@ impl Game {
             Target::Steam { .. } => "Steam",
             Target::Epic { .. } => "Epic",
             Target::Xbox { .. } | Target::XboxStore { .. } => "Xbox",
+            Target::GamePass { .. } => "Game Pass",
             Target::Physical { .. } => "Physical",
         }
     }
@@ -232,6 +239,9 @@ fn same_target(a: &Target, b: &Target) -> bool {
         (Target::XboxStore { product_id: a, .. }, Target::XboxStore { product_id: b, .. }) => {
             a.eq_ignore_ascii_case(b)
         }
+        (Target::GamePass { product_id: a }, Target::GamePass { product_id: b }) => {
+            a.eq_ignore_ascii_case(b)
+        }
         (Target::Executable { path: a, .. }, Target::Executable { path: b, .. }) => {
             if cfg!(windows) {
                 a.to_string_lossy()
@@ -281,6 +291,11 @@ pub fn validate_game(game: &Game) -> Result<()> {
             ..
         } if !crate::game_pass::valid_product_id(product_id) => {
             bail!("Invalid Microsoft Store product ID")
+        }
+        Target::GamePass { product_id }
+            if product_id.len() != 12 || !product_id.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            bail!("Microsoft Store product ID must be 12 letters or digits")
         }
         Target::Executable { path, .. } if !path.is_absolute() => {
             bail!("Executable path must be absolute")

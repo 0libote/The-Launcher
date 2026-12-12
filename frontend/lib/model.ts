@@ -30,6 +30,7 @@ export type Target =
       account_owned?: boolean;
       game_pass_plans?: GamePassPlan[];
     }
+  | { kind: 'game_pass'; product_id: string }
   // Non-launchable owned copy (physical cartridge/disc, retro tape). The
   // catalogue `id` is generated once by the UI (UUID) and never changes, so
   // renames and platform corrections keep the same entry identity.
@@ -206,6 +207,7 @@ export function source(game: Game): string {
     epic: 'Epic',
     xbox: 'Xbox',
     xbox_store: 'Xbox',
+    game_pass: 'Game Pass',
     physical: 'Physical',
   }[game.target.kind];
 }
@@ -216,6 +218,12 @@ export function isLaunchable(game: Game): boolean {
 }
 
 export function gameAction(game: Game) {
+  if (game.target.kind === 'game_pass')
+    return {
+      verb: 'Play',
+      label: 'Open in Xbox app',
+      icon: 'download',
+    } as const;
   if (game.target.kind === 'physical')
     return {
       verb: 'Locate',
@@ -250,6 +258,8 @@ export function identity(game: Game): string {
       return `xbox:${asciiLower(target.package_id)}`;
     case 'xbox_store':
       return `xbox-store:${target.product_id.toUpperCase()}`;
+    case 'game_pass':
+      return `gamepass:${asciiLower(target.product_id)}`;
     case 'physical':
       return `physical:${asciiLower(target.id)}`;
     case 'executable':
@@ -287,6 +297,7 @@ export function filterGames(
     if (collection === 'Recently played' && !game.last_launched) return false;
     if (
       collection === 'Game Pass' &&
+      game.target.kind !== 'game_pass' &&
       (game.target.kind !== 'xbox_store' ||
         !game.target.game_pass ||
         (gamePassPlan !== 'all' &&

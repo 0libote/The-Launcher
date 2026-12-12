@@ -330,67 +330,6 @@ fn store_id_for_install(directory: &Path) -> Option<String> {
     valid_product_id(id).then(|| id.to_ascii_uppercase())
 }
 
-pub(crate) fn is_junk_package_id(package_id: &str) -> bool {
-    let family = package_id.split('!').next().unwrap_or(package_id);
-    is_junk_package_name(family.rsplit_once('_').map_or(family, |(name, _)| name))
-}
-
-fn is_junk_package_name(name: &str) -> bool {
-    let normalized = name.trim().to_ascii_lowercase();
-    // shortcut: Appx has no game category; add known game prefixes or use account title matching.
-    ["dlc", "tracker", "gamestub", "starterpack"]
-        .iter()
-        .any(|part| normalized.contains(part))
-        || (normalized.len() == 36
-            && normalized
-                .chars()
-                .all(|ch| ch.is_ascii_hexdigit() || ch == '-'))
-        || is_non_game_package_name(&normalized)
-}
-
-fn is_non_game_package_name(name: &str) -> bool {
-    const MICROSOFT_GAMES: &[&str] = &[
-        "microsoft.fortebasegame",
-        "microsoft.minecraft",
-        "microsoft.ageofempires",
-        "microsoft.flightsimulator",
-        "microsoft.stateofdecay",
-        "microsoft.halo",
-        "microsoft.gears",
-        "microsoft.seaofthieves",
-    ];
-    const NON_GAME_APPS: &[&str] = &[
-        "19453.net.rufus",
-        "40174mourinaruto.nanazip",
-        "64885blueedge.onecalendar",
-        "advancedmicrodevicesinc-rsxcm",
-        "appleinc.applemusicwin",
-        "4df9e0f8.netflix",
-        "canva.affinity",
-        "pythonsoftwarefoundation.python",
-        "signalrgb",
-        "notepadplusplus",
-        "openai.codex",
-        "raycast.raycast",
-        "microsoftteams",
-        "msteams",
-        "windbg",
-    ];
-    let microsoft_package = [
-        "microsoft.",
-        "microsoftwindows.",
-        "microsoftcorporationii.",
-        "windows.",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix));
-    (microsoft_package
-        && !MICROSOFT_GAMES
-            .iter()
-            .any(|prefix| name.starts_with(prefix)))
-        || NON_GAME_APPS.iter().any(|prefix| name.starts_with(prefix))
-}
-
 /// Best-effort Application Id from `AppxManifest.xml`. Most games use `App`;
 /// when the manifest is missing or unreadable we keep that default and let
 /// the user hide the entry if it does not launch.

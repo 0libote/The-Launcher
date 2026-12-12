@@ -119,6 +119,7 @@
   });
   let dataPath = $state('');
   let importSource = $state('Steam');
+  let gamePassMarket = $state('GB');
   let importRoot = $state('');
   let accountId = $state('');
   let apiKey = $state('');
@@ -583,7 +584,8 @@
       const before = library.games;
       const store = importSource;
       const result = await command<{ warnings: string[] }>('import_games', {
-        source: store.toLowerCase(),
+        source: store === 'Game Pass' ? 'gamepass' : store.toLowerCase(),
+        market: gamePassMarket,
         root: importRoot || null,
         accountId: accountId || null,
         apiKey: apiKey || null,
@@ -1598,10 +1600,24 @@
           bind:value={importSource}
           onchange={() => (importRoot = '')}
           ><option>Steam</option><option>Epic</option><option>Xbox</option
-          ></select
+          ><option>Game Pass</option></select
         ></label
       >
-      {#if importSource !== 'Xbox'}<label
+      {#if importSource === 'Game Pass'}<label
+          >Catalog market<select bind:value={gamePassMarket}
+            ><option value="GB">United Kingdom</option><option value="US"
+              >United States</option
+            ><option value="CA">Canada</option><option value="AU"
+              >Australia</option
+            ><option value="DE">Germany</option><option value="FR"
+              >France</option
+            ></select
+          ></label
+        >
+        <p class="field-hint">
+          Public PC Game Pass catalog. Xbox checks your plan and availability
+          when you open a title.
+        </p>{:else if importSource !== 'Xbox'}<label
           >{importSource === 'Epic' ? 'Manifest folder' : 'Library folder'}
           <div class="input-action">
             <input

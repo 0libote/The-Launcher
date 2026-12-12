@@ -16,6 +16,7 @@ pub enum LaunchPlan {
     Epic(String),
     Xbox(String),
     XboxStore(String),
+    GamePass(String),
 }
 
 /// Steam URI for an app: the install flow when the library records the
@@ -129,6 +130,9 @@ pub fn plan(game: &Game) -> Result<LaunchPlan> {
                 "msxbox://game/?productId={product_id}"
             )))
         }
+        Target::GamePass { product_id } => Ok(LaunchPlan::GamePass(format!(
+            "msxbox://game/?productId={product_id}"
+        ))),
         Target::Executable {
             path,
             arguments,
@@ -179,6 +183,11 @@ pub fn launch(game: &Game) -> Result<Option<Child>> {
         }
         LaunchPlan::Xbox(moniker) => {
             open_xbox_moniker(&moniker)?;
+            Ok(None)
+        }
+        LaunchPlan::GamePass(uri) => {
+            open::that_detached(&uri)
+                .context("Cannot open the Xbox app; install it from Microsoft Store")?;
             Ok(None)
         }
         LaunchPlan::Executable {

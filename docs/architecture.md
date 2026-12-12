@@ -32,6 +32,8 @@ Edits validate and save an atomic replacement before publishing state. A lifetim
 
 Imports merge by store identity and preserve custom titles, favorites, hidden flags and artwork. Network/scanning/image work runs off the UI thread. Metadata uses request-time baselines to preserve edits made during fetches. Account and artwork API keys are session inputs, never persisted. Epic reads local client metadata. Xbox purchase sync uses an in-memory device-code session and saves only imported game data. Game Pass uses cached public plan catalogs. The Windows interface opens the saved library before background store refreshes.
 
+The separate PC Game Pass collection imports Microsoft's public catalog by market. Catalog presence does not prove subscription entitlement; opening a product hands off to the Xbox app for its own eligibility check. These catalog entries have a distinct product-ID identity and do not count as played when the Xbox app opens. Game Pass catalog artwork is not imported until its media host is added to the bounded artwork trust policy.
+
 Artwork is read through bounded Rust decoding and returned as JPEG or PNG thumbnails, not unrestricted filesystem URLs. Missing artwork has deterministic generated covers. Only nearby covers are requested; list/grid/shelf screens progressively render entries. Browsing, filtering, and selection stay local and usable offline.
 
 ## Desktop versus browser

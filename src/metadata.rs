@@ -361,6 +361,9 @@ impl Provider {
             bail!("Steam app ID must be positive");
         }
         let mut out = Fetched::default();
+        if !settings.any_fields() {
+            return Ok(out);
+        }
         if settings.download_text {
             let response = self
                 .json(
