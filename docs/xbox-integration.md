@@ -1,71 +1,27 @@
-# Xbox / Xbox Game Pass integration and Playnite reference
+# Xbox and PC Game Pass integration
 
-The implementation follows the **installed UWP packages plus client launch**
-approach examined in Playnite's Xbox library extension. This is original Rust
-code. It does not run or bundle Playnite's C# extension and does not claim
-complete feature parity.
+On Windows, saved games appear immediately while The Launcher scans local Xbox installs and refreshes the PC Game Pass catalog in the background. Returning to the launcher checks local installs again. **Refresh library** is available in both collections.
 
-## Reference inspected
+## Xbox purchases
 
-The reference files are in
-[JosefNemec/PlayniteExtensions](https://github.com/JosefNemec/PlayniteExtensions/tree/master/source/Libraries/XboxLibrary):
+On Windows, choose **Xbox → Sync Xbox purchases** and approve the code on Microsoft's sign-in page. The Launcher imports active PC purchases, including games you have never installed, and merges installed matches by product ID or package family. Choose **Install with Xbox** on an uninstalled purchase. Run the same action to update the saved purchase list. The import keeps account credentials in memory for that run and saves the game entries for offline browsing. It uses the Store collection route from [Xbox Owned Library](https://github.com/sharkusmanch/playnite-xbox-owned-library), which relies on an undocumented Microsoft endpoint and can change independently of The Launcher.
 
-- `XboxLibrary.cs`: matching installed `GetUWPApps` packages against account
-  titles, `shell:AppsFolder\<PackageFamilyName>!<AppId>` play monikers,
-  PC-vs-console device filtering, playtime/last-played wiring, and the
-  installed/uninstalled import switches.
-- `XboxLibraryClient` / `XboxAccountClient`: authenticated title-history and
-  stats lookups that require an Xbox account connection.
+## Xbox installs
 
-These are behavioral references inspected for this change, not a promise that
-all current/future Playnite extensions behave identically.
+The Launcher discovers Store-signed packages for the current Windows user with a registered Start menu app and evidence of a game installation in Gaming Services or a `MicrosoftGame.config` manifest. It uses the registered Windows app ID and the localized Start menu name. Games launch through `shell:AppsFolder\<PackageFamilyName>!<AppId>`. This covers modern Xbox PC titles and avoids adding unrelated Store apps. Older packages without these game markers can still require manual addition. Existing library entries keep their edits and history.
 
-## Installed library
+A previously discovered game opens its Microsoft Store page by product ID when the manifest provides a StoreId. Package family is the fallback for older titles. A matched Game Pass entry opens its product page in Xbox. **Open Microsoft Store library** opens the signed-in Store library, including purchases that have never been installed on this PC. Playnite’s built-in Xbox integration includes Game Pass titles from play history, including titles a subscription no longer covers.
 
-Select **Import Xbox → Scan**. Windows lists installed UWP packages through
-PowerShell (`Get-AppxPackage | ConvertTo-Json`); the optional JSON override
-exists for development fixtures on other hosts. Linux development has no UWP
-stack, so an explicit JSON file is required there.
+## PC Game Pass
 
-Import parses the package list (array, single object, or empty), requires a
-non-empty package family name, and builds an AppsFolder moniker
-`<FamilyName>!<AppId>`. The Application Id prefers the first
-`<Application Id="…">` in the package's `AppxManifest.xml` and falls back to
-`App`, the common default. Missing family names and unparsable lists become
-warnings instead of failed imports. Entries deduplicate case-insensitively
-and sort by name.
+The **Game Pass** collection shows the public regional PC catalogs for PC Game Pass, Essential, Premium, and Ultimate. Use **Plan** to see the selected tier. This includes partner listings such as EA Play for tiers that carry them. The Xbox app checks your account and can hand off installation to a partner client.
 
-Without the authenticated title API this version cannot tell games from other
-UWP apps, so non-game packages are imported and the user hides them (Hidden
-collection), the same pattern Steam entries use. Install location is recorded
-when PowerShell reports it. No Xbox login is needed for this path.
+The last successful catalog remains available offline and is checked on startup when its cache is over 24 hours old. Daily checks fetch details for newly listed products. The refresh button rechecks the full catalog immediately. Exact product IDs or package-family matches let an installed Xbox game appear in both collections as one library entry. Catalog-only titles appear under Game Pass. If a title leaves the catalog, it stops appearing in Game Pass while saved user edits and history are retained. Microsoft’s feed provides no consistent package-family match for some partner titles and bundles.
 
-No cached artwork is read from the packages. The separate built-in
-[metadata downloader](metadata.md) can match an Xbox entry to a Steam title
-for descriptions, genres, features, scores, and artwork without changing its
-Xbox launch moniker.
+**Install with Xbox** opens the product page in the Xbox app. Choose the install location and start the download there. After the handoff, The Launcher checks periodically for up to two hours while its window is visible. The button changes to **Play** when Windows registers a matching installed package.
 
-## Launch
+## References
 
-Xbox entries launch through `explorer.exe shell:AppsFolder\<FamilyName>!<AppId>`
-on Windows, without a shell. Off Windows the platform handler is tried so
-launch plans stay testable, but Xbox games need Windows to run. Refresh
-through **Import Xbox** after an installation or removal. Xbox entries hide
-instead of deleting, like Steam entries, and re-imports preserve favorites,
-custom names, covers, and hidden state.
-
-## Current parity limits
-
-| Capability | This launcher |
-| --- | --- |
-| Installed UWP scan, manifest AppId preference, dedupe | Implemented |
-| Direct AppsFolder launch delegation | Implemented |
-| Existing-user-data preservation, hidden restore | Implemented |
-| Account-owned/uninstalled catalog via Xbox API | Not implemented |
-| Console-only games, Game Pass catalog, playtime/last-played sync | Not implemented |
-| Automatic install/uninstall/run-state watchers | Not implemented |
-
-Do not describe this version as full Playnite Xbox parity, as Xbox Game Pass
-catalog sync, or as Xbox account login. A future account connection needs an
-explicit native authentication/credential-storage design; it should not
-silently reuse Xbox tokens from another client.
+- Playnite’s [Xbox extension](https://github.com/JosefNemec/PlayniteExtensions/blob/master/source/Libraries/XboxLibrary/XboxLibrary.cs) and [Microsoft Store activation documentation](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-store-app).
+- [Microsoft’s GDK PC installation overview](https://learn.microsoft.com/en-us/xbox/gdk/docs/features/common/packaging/packaging-flatfileinstall) and [StoreContext documentation](https://learn.microsoft.com/en-us/uwp/api/windows.services.store.storecontext).
+- The [Subscription Libraries Playnite extension](https://github.com/daltonstates/Playnite-Xbox-Game-Pass-Subscription-Games) uses the same public Game Pass collection and Xbox install handoff.

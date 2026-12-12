@@ -1,3 +1,11 @@
+export const gamePassPlans = {
+  pc: 'PC Game Pass',
+  essential: 'Essential',
+  premium: 'Premium',
+  ultimate: 'Ultimate',
+} as const;
+export type GamePassPlan = keyof typeof gamePassPlans;
+
 export type Target =
   | {
       kind: 'executable';
@@ -12,7 +20,20 @@ export type Target =
       catalog_namespace: string;
       catalog_item_id: string;
     }
-  | { kind: 'xbox'; package_id: string };
+  | { kind: 'xbox'; package_id: string; product_id?: string }
+  | {
+      kind: 'xbox_store';
+      product_id: string;
+      package_id: string | null;
+      package_families: string[];
+      game_pass: boolean;
+      account_owned?: boolean;
+      game_pass_plans?: GamePassPlan[];
+    }
+  // Non-launchable owned copy (physical cartridge/disc, retro tape). The
+  // catalogue `id` is generated once by the UI (UUID) and never changes, so
+  // renames and platform corrections keep the same entry identity.
+  | { kind: 'physical'; id: string; platform: string; format: string };
 export interface Metadata {
   steam_app_id?: number | null;
   description: string;
@@ -50,9 +71,11 @@ export type Collection =
   | 'Favorites'
   | 'Recently played'
   | 'PC'
+  | 'Physical'
   | 'Steam'
   | 'Epic'
   | 'Xbox'
+  | 'Game Pass'
   | 'Hidden';
 export type Sort = 'name' | 'recent' | 'added';
 export interface Layout {
@@ -177,9 +200,41 @@ export const defaultWorkspace = (): Workspace => ({
   ],
 });
 export function source(game: Game): string {
-  return { executable: 'PC', steam: 'Steam', epic: 'Epic', xbox: 'Xbox' }[
-    game.target.kind
-  ];
+  return {
+    executable: 'PC',
+    steam: 'Steam',
+    epic: 'Epic',
+    xbox: 'Xbox',
+    xbox_store: 'Xbox',
+    physical: 'Physical',
+  }[game.target.kind];
+}
+
+/** Physical catalogue records have no dispatch target. */
+export function isLaunchable(game: Game): boolean {
+  return game.target.kind !== 'physical';
+}
+
+export function gameAction(game: Game) {
+  if (game.target.kind === 'physical')
+    return {
+      verb: 'Locate',
+      label: 'Physical copy — find it on your shelf',
+      icon: 'shelf',
+    } as const;
+  if (game.installed !== false || game.target.kind === 'executable')
+    return { verb: 'Play', label: 'Play game', icon: 'play' } as const;
+  const store =
+    game.target.kind === 'xbox'
+      ? 'Microsoft Store'
+      : game.target.kind === 'xbox_store'
+        ? 'Xbox'
+        : source(game);
+  return {
+    verb: 'Install',
+    label: `Install with ${store}`,
+    icon: 'download',
+  } as const;
 }
 // A target identifies the entry independently of the currently sorted/filtered view.
 export const asciiLower = (value: string) =>
@@ -193,9 +248,29 @@ export function identity(game: Game): string {
       return `epic:${asciiLower(target.app_name)}`;
     case 'xbox':
       return `xbox:${asciiLower(target.package_id)}`;
+    case 'xbox_store':
+      return `xbox-store:${target.product_id.toUpperCase()}`;
+    case 'physical':
+      return `physical:${asciiLower(target.id)}`;
     case 'executable':
       return `executable:${target.path}`;
   }
+}
+/** Games eligible for a bulk cover fill: visible, Steam-linked (own store ID
+ * or a matched metadata ID), and missing a cover. Entries with custom or
+ * downloaded art are excluded so a fill can never overwrite them. */
+export function coverFillQueue(
+  games: Game[],
+  queued: Iterable<string> = [],
+): Game[] {
+  const skip = new Set(queued);
+  return games.filter(
+    (game) =>
+      !game.hidden &&
+      !skip.has(identity(game)) &&
+      (game.target.kind === 'steam' || Boolean(game.metadata.steam_app_id)) &&
+      game.cover == null,
+  );
 }
 export function filterGames(
   games: Game[],
@@ -203,6 +278,7 @@ export function filterGames(
   query: string,
   sort: Sort,
   installedOnly = false,
+  gamePassPlan: GamePassPlan | 'all' = 'all',
 ): Game[] {
   const term = query.trim().toLocaleLowerCase();
   const result = games.filter((game) => {
@@ -210,16 +286,38 @@ export function filterGames(
     if (collection === 'Favorites' && !game.favorite) return false;
     if (collection === 'Recently played' && !game.last_launched) return false;
     if (
-      ['PC', 'Steam', 'Epic', 'Xbox'].includes(collection) &&
+      collection === 'Game Pass' &&
+      (game.target.kind !== 'xbox_store' ||
+        !game.target.game_pass ||
+        (gamePassPlan !== 'all' &&
+          !game.target.game_pass_plans?.includes(gamePassPlan)))
+    )
+      return false;
+    if (
+      (collection === 'All games' || collection === 'Xbox') &&
+      game.target.kind === 'xbox_store' &&
+      !game.target.package_id &&
+      !game.target.account_owned
+    )
+      return false;
+    if (
+      ['PC', 'Steam', 'Epic', 'Xbox', 'Physical'].includes(collection) &&
       source(game) !== collection
     )
       return false;
     if (installedOnly && game.installed !== true) return false;
+    const extra =
+      game.target.kind === 'physical'
+        ? [game.target.platform, game.target.format]
+        : [];
     return (
       !term ||
-      [game.name, ...game.metadata.genres, ...game.metadata.tags].some((text) =>
-        text.toLocaleLowerCase().includes(term),
-      )
+      [
+        game.name,
+        ...extra,
+        ...game.metadata.genres,
+        ...game.metadata.tags,
+      ].some((text) => text.toLocaleLowerCase().includes(term))
     );
   });
   if (sort === 'name') result.sort((a, b) => a.name.localeCompare(b.name));

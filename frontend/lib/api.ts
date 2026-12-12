@@ -1,3 +1,4 @@
+import { LogicalSize } from '@tauri-apps/api/dpi';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -11,6 +12,8 @@ import {
 import { fixtureGames } from './fixtures';
 export const desktop =
   typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+export const windowsDesktop =
+  desktop && navigator.userAgent.includes('Windows');
 export const demo =
   !desktop && new URLSearchParams(location.search).has('demo');
 export interface Snapshot {
@@ -30,6 +33,10 @@ function handle(target: Target): string {
       return `epic:${asciiLower(target.app_name)}`;
     case 'xbox':
       return `xbox:${asciiLower(target.package_id)}`;
+    case 'xbox_store':
+      return `xbox-store:${target.product_id.toUpperCase()}`;
+    case 'physical':
+      return `physical:${asciiLower(target.id)}`;
     case 'executable':
       return `exe:${navigator.userAgent.includes('Windows') ? asciiLower(target.path) : target.path}`;
   }
@@ -69,6 +76,32 @@ export async function command<T = unknown>(
       };
       break;
     }
+    case 'get_library':
+      result = { schema_version: 1, games: await native('library_load') };
+      break;
+    case 'refresh_game_pass': {
+      const locale = new Intl.Locale(navigator.language || 'en-US');
+      result = await native('import_game_pass', {
+        market: locale.maximize().region ?? 'US',
+        language: locale.baseName,
+        force: args.force ?? false,
+      });
+      break;
+    }
+    case 'xbox_owned_finish': {
+      const locale = new Intl.Locale(navigator.language || 'en-US');
+      result = await native(name, {
+        code: args.code,
+        market: locale.maximize().region ?? 'US',
+        language: locale.baseName,
+      });
+      break;
+    }
+    case 'xbox_owned_begin':
+    case 'xbox_owned_cancel':
+    case 'open_store_library':
+      result = await native(name, args);
+      break;
     case 'save_game':
       result = await native('library_save_game', {
         game: args.game,
@@ -154,6 +187,7 @@ export async function command<T = unknown>(
           handle: id,
           app_id: appId,
           replace: args.replace ?? false,
+          covers_only: args.coversOnly ?? false,
           api_key: args.key || null,
         },
       });
@@ -217,6 +251,9 @@ export async function command<T = unknown>(
       result = path ? await native('backup_import', { path }) : null;
       break;
     }
+    case 'clean_artwork_cache':
+      result = await native('artwork_cleanup');
+      break;
     default:
       throw new Error(`Unknown desktop action: ${name}`);
   }
@@ -265,4 +302,37 @@ export function demoSnapshot(): Snapshot {
     settings: defaultSettings(),
     data_path: 'Browser demo — separate from your library',
   };
+}
+
+export async function restoreWindowSize() {
+  if (!desktop) return;
+  try {
+    const saved = JSON.parse(localStorage.getItem('launcher-window') ?? 'null');
+    if (!saved) return;
+    const win = getCurrentWindow();
+    if (Number.isFinite(saved.width) && Number.isFinite(saved.height)) {
+      await win.setSize(
+        new LogicalSize(
+          Math.max(760, Math.min(screen.availWidth, saved.width)),
+          Math.max(560, Math.min(screen.availHeight, saved.height)),
+        ),
+      );
+    }
+    if (saved.maximized === true) await win.maximize();
+  } catch {
+    // Window preferences must never block library startup.
+  }
+}
+
+export function rememberWindowSize(maximized: boolean) {
+  if (!desktop || window.innerWidth < 760 || window.innerHeight < 560) return;
+  try {
+    const key = 'launcher-window';
+    const size = maximized
+      ? JSON.parse(localStorage.getItem(key) ?? '{}')
+      : { width: window.innerWidth, height: window.innerHeight };
+    localStorage.setItem(key, JSON.stringify({ ...size, maximized }));
+  } catch {
+    // Storage may be unavailable.
+  }
 }

@@ -7,6 +7,8 @@ test('desktop screens send supported commands and apply returned library state',
   page,
 }) => {
   const games = fixtureGames(2);
+  // A cover-less Steam entry gives the bulk cover fill real work to do.
+  games[1].cover = null;
   await page.addInitScript(
     ({ games, workspace, settings }) => {
       const state = { games, workspace, settings };
@@ -33,7 +35,13 @@ test('desktop screens send supported commands and apply returned library state',
               return structuredClone(state.games[0]);
             case 'metadata_search':
               return [{ app_id: 620, name: 'Matching game' }];
+            case 'artwork_thumbnail':
+              return null;
             case 'metadata_fetch':
+              if (args.input.covers_only) {
+                state.games[1].cover = 'filled.png';
+                return { game: structuredClone(state.games[1]), warnings: [] };
+              }
               if ((window as any).__holdFetch)
                 return new Promise((resolve) => {
                   (window as any).__releaseFetch = () =>
@@ -57,6 +65,8 @@ test('desktop screens send supported commands and apply returned library state',
             case 'settings_save':
               state.settings = args.settings;
               return structuredClone(state.settings);
+            case 'artwork_cleanup':
+              return { removed: 2, errors: [] };
             default:
               throw new Error(`Unexpected native command: ${name}`);
           }
@@ -70,9 +80,7 @@ test('desktop screens send supported commands and apply returned library state',
     },
   );
   await page.goto('/');
-  await page
-    .getByRole('button', { name: 'Terraria', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Terraria', exact: true }).click();
   await page
     .getByRole('button', { name: 'Remove from favorites', exact: true })
     .click();
@@ -129,6 +137,26 @@ test('desktop screens send supported commands and apply returned library state',
   await expect(page.getByLabel('Game name', { exact: true })).toHaveValue(
     'Unfinished new game',
   );
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  // Bulk cover fill fetches only the cover-less Steam entry, cover-only.
+  await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+  await page.getByRole('tab', { name: 'Metadata' }).click();
+  await page.getByRole('button', { name: 'Fill missing covers' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('status')).toContainText(
+    'Filled 1 missing cover',
+  );
+  await page.getByRole('button', { name: 'Preferences', exact: true }).click();
+  await page.getByRole('tab', { name: 'Library & backups' }).click();
+  await page
+    .getByRole('button', { name: 'Clean unused artwork cache' })
+    .click();
+  await page.getByRole('button', { name: 'Remove unused artwork' }).click();
+  await expect(page.getByRole('dialog').getByRole('status')).toContainText(
+    'Removed 2 unused artwork files',
+  );
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   const calls = (await page.evaluate(() => (window as any).__calls)) as {
     name: string;
     args: Record<string, any>;
@@ -144,8 +172,223 @@ test('desktop screens send supported commands and apply returned library state',
   ).toBe('exe:/demo/terraria');
   expect(
     calls.find((call) => call.name === 'metadata_fetch')?.args.input,
-  ).toMatchObject({ handle: 'exe:/demo/terraria', app_id: 620, replace: false });
+  ).toMatchObject({
+    handle: 'exe:/demo/terraria',
+    app_id: 620,
+    replace: false,
+  });
   expect(calls.find((call) => call.name === 'game_launch')?.args.handle).toBe(
     'exe:/demo/terraria',
   );
+  const coverFills = calls.filter(
+    (call) => call.name === 'metadata_fetch' && call.args.input.covers_only,
+  );
+  expect(coverFills).toHaveLength(1);
+  expect(coverFills[0].args.input).toMatchObject({
+    handle: 'steam:620',
+    app_id: 620,
+    replace: false,
+    covers_only: true,
+  });
+  expect(calls.find((call) => call.name === 'artwork_cleanup')).toBeTruthy();
+});
+
+test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', async ({
+  page,
+}) => {
+  await page.clock.install();
+  await page.addInitScript(
+    ({ game, workspace, settings }) => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Windows' });
+      let games: (typeof game)[] = [game];
+      let installRequested = false;
+      let installFinished = false;
+      const calls: { name: string; args: Record<string, unknown> }[] = [];
+      Object.assign(window, {
+        storeCalls: calls,
+        finishInstallation() {
+          installFinished = true;
+        },
+        __TAURI_INTERNALS__: {
+          async invoke(name: string, args: Record<string, unknown> = {}) {
+            calls.push({ name, args });
+            switch (name) {
+              case 'library_load':
+                return structuredClone(games);
+              case 'workspace_load':
+                return workspace;
+              case 'settings_load':
+                return settings;
+              case 'startup_warnings':
+                return [];
+              case 'import_epic':
+                return { added: 0, total: games.length, warnings: [] };
+              case 'import_xbox':
+                if (installRequested && installFinished) {
+                  const title = games.find(
+                    (entry) => entry.target.kind === 'xbox_store',
+                  );
+                  if (title?.target.kind === 'xbox_store') {
+                    title.target.package_id = 'example_pc!Game';
+                    title.installed = true;
+                  }
+                }
+                return { added: 0, total: games.length, warnings: [] };
+              case 'artwork_thumbnail':
+                return null;
+              case 'import_game_pass':
+                return new Promise((resolve) => {
+                  Object.assign(window, {
+                    finishCatalog() {
+                      games = [
+                        ...games,
+                        {
+                          ...game,
+                          name: 'Catalog game',
+                          target: {
+                            kind: 'xbox_store',
+                            product_id: '9P8LR42PTRGJ',
+                            package_id: null,
+                            package_families: ['example_pc'],
+                            game_pass: true,
+                            game_pass_plans: ['pc', 'ultimate'],
+                          },
+                          installed: false,
+                          last_launched: null,
+                        },
+                      ];
+                      resolve(true);
+                    },
+                  });
+                });
+              case 'open_store_library':
+                return undefined;
+              case 'xbox_owned_begin':
+                return 'XBOX1234';
+              case 'xbox_owned_finish':
+                return new Promise((resolve) => {
+                  Object.assign(window, {
+                    approveXboxSignIn() {
+                      games = [
+                        ...games,
+                        {
+                          ...game,
+                          name: 'Uninstalled purchase',
+                          target: {
+                            kind: 'xbox_store',
+                            product_id: '9NNM7PKZN3JF',
+                            package_id: null,
+                            package_families: ['purchased_pc'],
+                            game_pass: false,
+                            account_owned: true,
+                          },
+                          installed: false,
+                          last_launched: null,
+                        },
+                      ];
+                      resolve(1);
+                    },
+                  });
+                });
+              case 'game_launch':
+                installRequested = true;
+                return {
+                  launched: false,
+                  dispatched: 'msxbox://game/?productId=9P8LR42PTRGJ',
+                };
+              default:
+                throw new Error(`Unexpected native command: ${name}`);
+            }
+          },
+        },
+      });
+    },
+    {
+      game: fixtureGames(1)[0],
+      workspace: defaultWorkspace(),
+      settings: defaultSettings(),
+    },
+  );
+  await page.goto('/');
+  await expect(page.locator('.game-card')).toHaveCount(1);
+  await page.getByRole('button', { name: /Game Pass/ }).click();
+  await expect(
+    page.getByRole('button', { name: 'Refreshing…' }),
+  ).toBeDisabled();
+  await page.evaluate(() =>
+    (window as unknown as { finishCatalog(): void }).finishCatalog(),
+  );
+  const catalogGame = page.getByRole('button', {
+    name: 'Catalog game',
+    exact: true,
+  });
+  await expect(catalogGame).toBeVisible();
+  await page
+    .getByRole('combobox', { name: 'Plan', exact: true })
+    .selectOption('essential');
+  await expect(catalogGame).toHaveCount(0);
+  await page
+    .getByRole('combobox', { name: 'Plan', exact: true })
+    .selectOption('pc');
+  await catalogGame.click();
+  await page
+    .getByRole('button', { name: 'Install with Xbox', exact: true })
+    .click();
+  await expect(
+    page.getByText('Installation opened in the store'),
+  ).toBeVisible();
+  await expect(page.getByText(/Checking for installation/)).toBeVisible();
+  await page.clock.runFor(16_000);
+  await expect(
+    page.getByRole('button', { name: 'Install with Xbox' }),
+  ).toBeVisible();
+  await page.evaluate(() =>
+    (window as unknown as { finishInstallation(): void }).finishInstallation(),
+  );
+  await page.clock.runFor(16_000);
+  await expect(page.getByRole('button', { name: 'Play game' })).toBeVisible();
+  await expect(page.getByText(/Checking for installation/)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Close dialog' }).click();
+  await page
+    .getByRole('navigation', { name: 'Platforms' })
+    .getByRole('button', { name: /\bXbox\b/ })
+    .click();
+  await page
+    .getByRole('button', { name: 'Open Microsoft Store library' })
+    .click();
+  await page.getByRole('button', { name: 'Sync Xbox purchases' }).click();
+  await expect(page.getByText('XBOX1234', { exact: true })).toBeVisible();
+  await page.evaluate(() =>
+    (window as unknown as { approveXboxSignIn(): void }).approveXboxSignIn(),
+  );
+  await expect(page.getByText('Synced 1 Xbox PC purchase')).toBeVisible();
+  await page
+    .getByRole('button', { name: 'Uninstalled purchase', exact: true })
+    .click();
+  await expect(
+    page.getByRole('button', { name: 'Install with Xbox' }),
+  ).toBeVisible();
+  const calls = await page.evaluate(
+    () =>
+      (
+        window as unknown as {
+          storeCalls: { name: string; args: unknown }[];
+        }
+      ).storeCalls,
+  );
+  expect(calls.map((call) => call.name)).toEqual(
+    expect.arrayContaining([
+      'import_epic',
+      'import_xbox',
+      'import_game_pass',
+      'game_launch',
+    ]),
+  );
+  expect(calls.filter((call) => call.name === 'game_launch')).toEqual([
+    { name: 'game_launch', args: { handle: 'xbox-store:9P8LR42PTRGJ' } },
+  ]);
+  expect(calls).toContainEqual({
+    name: 'open_store_library',
+    args: { store: 'Xbox' },
+  });
 });

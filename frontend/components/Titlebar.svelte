@@ -4,6 +4,7 @@
   import Icon from './Icon.svelte';
   import {
     onWindowResized,
+    rememberWindowSize,
     windowAction,
     windowMaximized,
   } from '../lib/api';
@@ -16,6 +17,7 @@
       maximized = await windowMaximized();
       unlisten = await onWindowResized(async () => {
         maximized = await windowMaximized();
+        rememberWindowSize(maximized);
       });
     })();
     return () => unlisten?.();
@@ -25,10 +27,7 @@
 <!-- Double-click to toggle maximize is handled by the Tauri drag script
      (data-tauri-drag-region below); a second handler here would toggle twice.
      Keyboard users get the same action from the maximize button. -->
-<header
-  class="titlebar"
-  data-tauri-drag-region="deep"
->
+<header class="titlebar" data-tauri-drag-region="deep">
   <span class="titlebar-label">{title}</span>
   <div class="window-controls">
     <Button

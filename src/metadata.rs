@@ -107,6 +107,20 @@ impl Settings {
     pub fn any_fields(&self) -> bool {
         self.download_text || self.download_cover || self.download_background || self.download_logo
     }
+    /// Request shape for bulk cover fills: text, backgrounds, and logos stay
+    /// untouched; the provider preference carries over. Combined with
+    /// `for_game(.., false)` this can only fill a missing cover, never
+    /// replace custom or downloaded art.
+    pub fn covers_only(&self) -> Self {
+        Self {
+            automatic: self.automatic,
+            download_text: false,
+            download_cover: true,
+            download_background: false,
+            download_logo: false,
+            artwork_provider: self.artwork_provider,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageKind {
@@ -417,9 +431,6 @@ impl Provider {
                 ));
             }
         }
-        if out.metadata.sources.is_empty() {
-            bail!("No metadata downloaded. {}", out.warnings.join(" "));
-        }
         Ok(out)
     }
 }
@@ -567,7 +578,7 @@ fn parse_images(value: &Value) -> Result<Vec<ImageChoice>> {
     let items = value["data"]
         .as_array()
         .context("SteamGridDB returned invalid artwork")?;
-    let out: Vec<_> = items
+    let mut out: Vec<(u64, ImageChoice)> = items
         .iter()
         .filter(|v| v["nsfw"].as_bool() != Some(true) && v["humor"].as_bool() != Some(true))
         .filter_map(|v| {
@@ -577,21 +588,31 @@ fn parse_images(value: &Value) -> Result<Vec<ImageChoice>> {
             {
                 return None;
             }
-            Some(ImageChoice {
-                label: format!(
-                    "{} · {} × {} · {}",
-                    v["author"]["name"].as_str().unwrap_or("Community"),
-                    v["width"].as_u64().unwrap_or(0),
-                    v["height"].as_u64().unwrap_or(0),
-                    v["style"].as_str().unwrap_or("Artwork")
-                ),
-                url: url.into(),
-                source: format!(
-                    "SteamGridDB · {}",
-                    v["author"]["name"].as_str().unwrap_or("Community")
-                ),
-            })
+            let author = v["author"]["name"].as_str().unwrap_or("Community");
+            let score = v["score"].as_u64().unwrap_or(0);
+            Some((
+                score,
+                ImageChoice {
+                    label: format!(
+                        "{} · {} × {} · {} · score {}",
+                        author,
+                        v["width"].as_u64().unwrap_or(0),
+                        v["height"].as_u64().unwrap_or(0),
+                        v["style"].as_str().unwrap_or("Artwork"),
+                        score
+                    ),
+                    url: url.into(),
+                    source: format!("SteamGridDB · {author}"),
+                },
+            ))
         })
+        .collect();
+    out.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    let mut seen = std::collections::HashSet::new();
+    let out: Vec<_> = out
+        .into_iter()
+        .map(|(_, choice)| choice)
+        .filter(|choice| seen.insert(choice.url.clone()))
         .take(6)
         .collect();
     if out.is_empty() {
@@ -721,6 +742,55 @@ mod tests {
         std::fs::write(&path, b"bad").unwrap();
         assert!(Settings::load(&path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"bad");
+    }
+    #[test]
+    fn cover_only_settings_only_fill_missing_covers() {
+        let settings = Settings {
+            artwork_provider: ArtworkProvider::SteamGridDb,
+            ..Default::default()
+        }
+        .covers_only();
+        assert!(!settings.download_text);
+        assert!(settings.download_cover);
+        assert!(!settings.download_background);
+        assert!(!settings.download_logo);
+        assert_eq!(settings.artwork_provider, ArtworkProvider::SteamGridDb);
+        let missing = sample_game();
+        let for_missing = settings.for_game(&missing, false);
+        assert!(for_missing.download_cover);
+        assert!(for_missing.any_fields());
+        let mut covered = sample_game();
+        covered.cover = Some(PathBuf::from("custom.png"));
+        let for_covered = settings.for_game(&covered, false);
+        assert!(!for_covered.download_cover);
+        assert!(!for_covered.any_fields());
+    }
+    #[test]
+    fn steamgriddb_choices_rank_by_community_score() {
+        let value = serde_json::json!({"success":true,"data":[
+            {"url":"https://cdn2.steamgriddb.com/low.png","score":1,"width":600,"height":900,"author":{"name":"Low"},"style":"Bliss"},
+            {"url":"https://cdn2.steamgriddb.com/high.png","score":42,"width":600,"height":900,"author":{"name":"High"},"style":"Alternate"},
+            {"url":"https://cdn2.steamgriddb.com/none.png","width":600,"height":900,"author":{"name":"None"},"style":"Bliss"}
+        ]});
+        let out = parse_images(&value).unwrap();
+        assert_eq!(out.len(), 3);
+        assert!(out[0].label.contains("High"));
+        assert!(out[0].label.contains("score 42"));
+        assert!(out[1].label.contains("Low"));
+        assert!(out[2].label.contains("None"));
+        let ranked = parse_images(&serde_json::json!({"success":true,"data":[
+            {"url":"https://cdn2.steamgriddb.com/a.png","score":1,"width":600,"height":900,"author":{"name":"A"}},
+            {"url":"https://cdn2.steamgriddb.com/b.png","score":2,"width":600,"height":900,"author":{"name":"B"}},
+            {"url":"https://cdn2.steamgriddb.com/c.png","score":3,"width":600,"height":900,"author":{"name":"C"}},
+            {"url":"https://cdn2.steamgriddb.com/d.png","score":4,"width":600,"height":900,"author":{"name":"D"}},
+            {"url":"https://cdn2.steamgriddb.com/e.png","score":5,"width":600,"height":900,"author":{"name":"E"}},
+            {"url":"https://cdn2.steamgriddb.com/f.png","score":6,"width":600,"height":900,"author":{"name":"F"}},
+            {"url":"https://cdn2.steamgriddb.com/g.png","score":7,"width":600,"height":900,"author":{"name":"G"}}
+        ]}))
+        .unwrap();
+        assert_eq!(ranked.len(), 6);
+        assert!(ranked[0].label.contains("G"));
+        assert!(ranked[5].label.contains("B"));
     }
     fn sample_game() -> Game {
         serde_json::from_value(serde_json::json!({"name":"My custom name", "target":{"kind":"steam","app_id":42},"favorite":true,"hidden":true,"installed":false,"last_launched":123})).unwrap()

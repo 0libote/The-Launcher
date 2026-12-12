@@ -15,6 +15,7 @@ pub enum LaunchPlan {
     Steam(String),
     Epic(String),
     Xbox(String),
+    XboxStore(String),
 }
 
 /// Steam URI for an app: the install flow when the library records the
@@ -63,6 +64,14 @@ pub fn xbox_shell_moniker(package_id: &str) -> Result<String> {
     Ok(format!("shell:AppsFolder\\{package}"))
 }
 
+pub fn is_install(game: &Game) -> bool {
+    game.installed == Some(false)
+        && !matches!(
+            game.target,
+            Target::Executable { .. } | Target::Physical { .. }
+        )
+}
+
 pub fn plan(game: &Game) -> Result<LaunchPlan> {
     validate_game(game)?;
     match &game.target {
@@ -71,12 +80,55 @@ pub fn plan(game: &Game) -> Result<LaunchPlan> {
             app_name,
             catalog_namespace,
             catalog_item_id,
-        } => Ok(LaunchPlan::Epic(epic_uri(
-            catalog_namespace,
-            catalog_item_id,
-            app_name,
-        )?)),
-        Target::Xbox { package_id } => Ok(LaunchPlan::Xbox(xbox_shell_moniker(package_id)?)),
+        } => {
+            if is_install(game) {
+                let mut uri = reqwest::Url::parse("com.epicgames.launcher://apps/")?;
+                let mut path = uri
+                    .path_segments_mut()
+                    .map_err(|_| anyhow::anyhow!("Invalid Epic install URL"))?;
+                path.pop_if_empty().push(app_name);
+                drop(path);
+                uri.set_query(Some("action=install"));
+                return Ok(LaunchPlan::Epic(uri.into()));
+            }
+            Ok(LaunchPlan::Epic(epic_uri(
+                catalog_namespace,
+                catalog_item_id,
+                app_name,
+            )?))
+        }
+        Target::Xbox {
+            package_id,
+            product_id,
+        } => {
+            if is_install(game) {
+                if let Some(product_id) = product_id {
+                    return Ok(LaunchPlan::XboxStore(format!(
+                        "ms-windows-store://pdp/?ProductId={product_id}"
+                    )));
+                }
+                let family = crate::xbox::package_family(package_id);
+                if family.is_empty() {
+                    bail!("Xbox package ID must look like FamilyName!App");
+                }
+                let mut uri = reqwest::Url::parse("ms-windows-store://pdp/")?;
+                uri.query_pairs_mut().append_pair("PFN", family);
+                return Ok(LaunchPlan::XboxStore(uri.into()));
+            }
+            Ok(LaunchPlan::Xbox(xbox_shell_moniker(package_id)?))
+        }
+        Target::XboxStore {
+            product_id,
+            package_id,
+            ..
+        } => {
+            if let Some(package_id) = package_id.as_ref().filter(|_| game.installed == Some(true)) {
+                return Ok(LaunchPlan::Xbox(xbox_shell_moniker(package_id)?));
+            }
+            Ok(LaunchPlan::XboxStore(format!(
+                "msxbox://game/?productId={product_id}"
+            )))
+        }
         Target::Executable {
             path,
             arguments,
@@ -104,6 +156,9 @@ pub fn plan(game: &Game) -> Result<LaunchPlan> {
                 directory,
             })
         }
+        Target::Physical { .. } => {
+            bail!("Physical copies cannot be launched; find the cartridge or disc on your shelf");
+        }
     }
 }
 pub fn launch(game: &Game) -> Result<Option<Child>> {
@@ -115,6 +170,11 @@ pub fn launch(game: &Game) -> Result<Option<Child>> {
         LaunchPlan::Epic(uri) => {
             open::that_detached(&uri)
                 .context("Cannot open Epic Games Launcher; install it and its protocol handler")?;
+            Ok(None)
+        }
+        LaunchPlan::XboxStore(uri) => {
+            open::that_detached(&uri)
+                .context("Cannot open the game's page in Xbox or Microsoft Store")?;
             Ok(None)
         }
         LaunchPlan::Xbox(moniker) => {
@@ -269,6 +329,61 @@ mod tests {
     }
 
     #[test]
+    fn uninstalled_store_games_open_their_install_pages() {
+        let epic: Game = serde_json::from_value(json!({
+            "name": "Epic game",
+            "target": {"kind": "epic", "app_name": "EpicGame"},
+            "installed": false,
+        }))
+        .unwrap();
+        assert!(is_install(&epic));
+        assert_eq!(
+            plan(&epic).unwrap(),
+            LaunchPlan::Epic("com.epicgames.launcher://apps/EpicGame?action=install".into())
+        );
+
+        let xbox: Game = serde_json::from_value(json!({
+            "name": "Xbox game",
+            "target": {"kind": "xbox", "package_id": "Fam!Game"},
+            "installed": false,
+        }))
+        .unwrap();
+        assert!(is_install(&xbox));
+        assert_eq!(
+            plan(&xbox).unwrap(),
+            LaunchPlan::XboxStore("ms-windows-store://pdp/?PFN=Fam".into())
+        );
+
+        let xbox_with_product: Game = serde_json::from_value(json!({
+            "name": "Xbox game",
+            "target": {"kind": "xbox", "package_id": "Fam!Game", "product_id": "9P8LR42PTRGJ"},
+            "installed": false,
+        }))
+        .unwrap();
+        assert_eq!(
+            plan(&xbox_with_product).unwrap(),
+            LaunchPlan::XboxStore("ms-windows-store://pdp/?ProductId=9P8LR42PTRGJ".into())
+        );
+
+        let mut game_pass: Game = serde_json::from_value(json!({
+            "name": "Game Pass game",
+            "target": {"kind": "xbox_store", "product_id": "9P8LR42PTRGJ", "package_id": "Fam!Game", "package_families": ["fam"], "game_pass": true},
+            "installed": false,
+        })).unwrap();
+        assert!(is_install(&game_pass));
+        assert_eq!(
+            plan(&game_pass).unwrap(),
+            LaunchPlan::XboxStore("msxbox://game/?productId=9P8LR42PTRGJ".into())
+        );
+        game_pass.installed = Some(true);
+        assert!(!is_install(&game_pass));
+        assert_eq!(
+            plan(&game_pass).unwrap(),
+            LaunchPlan::Xbox("shell:AppsFolder\\Fam!Game".into())
+        );
+    }
+
+    #[test]
     fn arguments_are_preserved_without_shell_parsing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a game.exe");
@@ -296,5 +411,42 @@ mod tests {
                 directory: dir.path().into()
             }
         );
+    }
+
+    #[test]
+    fn physical_copies_never_plan_or_install() {
+        let game: Game = serde_json::from_value(json!({
+            "name": "Physical game",
+            "target": {
+                "kind": "physical",
+                "id": "abc-123",
+                "platform": "Super Nintendo",
+                "format": "Cartridge",
+            },
+        }))
+        .expect("fixture physical game");
+        assert!(!game.launchable());
+        assert!(
+            !is_install(&game),
+            "installed=false never means install flow"
+        );
+        let installed: Game = serde_json::from_value(json!({
+            "name": "Physical game",
+            "target": {
+                "kind": "physical",
+                "id": "abc-123",
+                "platform": "Super Nintendo",
+                "format": "Cartridge",
+            },
+            "installed": false,
+        }))
+        .unwrap();
+        assert!(!is_install(&installed));
+        let error = plan(&game).unwrap_err().to_string();
+        assert!(
+            error.contains("Physical copies cannot be launched"),
+            "{error}"
+        );
+        assert!(launch(&game).is_err());
     }
 }

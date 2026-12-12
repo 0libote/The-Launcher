@@ -28,6 +28,7 @@
     Settings,
     Square,
     Sun,
+    Trash2,
     X,
   } from 'lucide-svelte';
 
@@ -64,6 +65,7 @@
     back: ArrowLeft,
     sun: Sun,
     moon: Moon,
+    trash: Trash2,
   };
   const IconComponent = $derived(icons[name] ?? Gamepad2);
 </script>

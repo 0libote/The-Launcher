@@ -19,7 +19,7 @@
 //!   appear in errors or files.
 
 use crate::{
-    epic,
+    epic, game_pass,
     launch::{self},
     library::{Game, Library, Target, validate_game},
     metadata::{self, ImageKind},
@@ -29,7 +29,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 // ---------------------------------------------------------------------------
@@ -94,6 +94,14 @@ pub struct MetadataFetchResult {
     pub warnings: Vec<String>,
 }
 
+/// Summary of an artwork cache cleanup pass. `removed` counts deleted
+/// provider cache files; `errors` lists files that could not be removed.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ArtworkCleanupReport {
+    pub removed: usize,
+    pub errors: Vec<String>,
+}
+
 /// Summary of a backup restore. Reported only after every file validated.
 #[derive(Clone, Debug, Serialize)]
 pub struct BackupSummary {
@@ -129,6 +137,10 @@ pub struct MetadataFetchInput {
     pub app_id: u32,
     #[serde(default)]
     pub replace: bool,
+    /// Cover-only bulk fill: text, backgrounds, and logos stay untouched and
+    /// existing covers are never replaced, even with `replace` set.
+    #[serde(default)]
+    pub covers_only: bool,
     #[serde(default)]
     pub api_key: Option<String>,
 }
@@ -262,6 +274,31 @@ pub fn update_executable_game(
     Ok(merged)
 }
 
+fn add_physical_game(
+    library: &mut Library,
+    name: &str,
+    id: &str,
+    platform: &str,
+    format: &str,
+) -> Result<Game> {
+    let game = Game {
+        metadata: Default::default(),
+        name: name.trim().to_string(),
+        target: Target::Physical {
+            id: id.trim().to_string(),
+            platform: platform.trim().to_string(),
+            format: format.trim().to_string(),
+        },
+        favorite: false,
+        last_launched: None,
+        cover: None,
+        installed: None,
+        hidden: false,
+    };
+    library.add(game.clone())?;
+    Ok(game)
+}
+
 /// Apply only editor-owned fields; concurrent metadata/favorite edits survive.
 pub fn save_editor_game(
     library: &mut Library,
@@ -289,30 +326,50 @@ pub fn save_editor_game(
                     .map(|p| p.to_string_lossy())
                     .as_deref(),
             )?,
-            target if *target == next.games[index].target => {
+            Target::Physical {
+                platform, format, ..
+            } => {
+                let game = &mut next.games[index];
+                let Target::Physical { id, .. } = &game.target else {
+                    bail!("Only physical copies can be edited here");
+                };
+                game.target = Target::Physical {
+                    id: id.clone(),
+                    platform: platform.trim().to_string(),
+                    format: format.trim().to_string(),
+                };
+                game.name = edited.name.trim().to_string();
+                validate_game(game)?;
+                game.clone()
+            }
+            _ if next.index_of(&edited.handle()) == Some(index) => {
                 rename_game(&mut next, handle, &edited.name)?
             }
             _ => bail!("Store launch targets cannot be changed"),
         }
     } else {
-        let Target::Executable {
-            path,
-            arguments,
-            working_directory,
-        } = &edited.target
-        else {
-            bail!("Use a store import to add a store game");
-        };
-        add_executable_game(
-            &mut next,
-            &edited.name,
-            &path.to_string_lossy(),
-            arguments,
-            working_directory
-                .as_ref()
-                .map(|p| p.to_string_lossy())
-                .as_deref(),
-        )?
+        match &edited.target {
+            Target::Executable {
+                path,
+                arguments,
+                working_directory,
+            } => add_executable_game(
+                &mut next,
+                &edited.name,
+                &path.to_string_lossy(),
+                arguments,
+                working_directory
+                    .as_ref()
+                    .map(|p| p.to_string_lossy())
+                    .as_deref(),
+            )?,
+            Target::Physical {
+                id,
+                platform,
+                format,
+            } => add_physical_game(&mut next, &edited.name, id, platform, format)?,
+            _ => bail!("Use a store import to add a store game"),
+        }
     };
     saved.metadata.tags = edited.metadata.tags;
     saved.metadata.series = edited.metadata.series;
@@ -354,6 +411,7 @@ pub fn set_hidden(library: &mut Library, handle: &str, hidden: bool) -> Result<G
 }
 
 /// Remove an entry, or hide it when it is store-backed (Steam/Epic/Xbox).
+/// Manual entries (executables, physical copies) delete.
 pub fn remove_game(library: &mut Library, handle: &str) -> Result<RemoveOutcome> {
     let index = library
         .index_of(handle)
@@ -554,6 +612,99 @@ pub fn parse_artwork_provider(name: &str) -> Result<metadata::ArtworkProvider> {
     }
 }
 
+/// Per-request metadata settings. Cover-only bulk fills force fill-mode:
+/// `replace` is ignored so custom or downloaded art is never overwritten.
+pub fn settings_for_fetch(
+    settings: &metadata::Settings,
+    game: &Game,
+    covers_only: bool,
+    replace: bool,
+) -> metadata::Settings {
+    let base = if covers_only {
+        settings.covers_only()
+    } else {
+        settings.clone()
+    };
+    base.for_game(game, replace && !covers_only)
+}
+
+/// A cache file name as produced by `metadata::Provider::download`:
+/// exactly 16 lowercase hex digits plus `.png`.
+fn is_cache_file_name(name: &std::ffi::OsStr) -> bool {
+    let Some(text) = name.to_str() else {
+        return false;
+    };
+    let Some((stem, extension)) = text.split_once('.') else {
+        return false;
+    };
+    stem.len() == 16
+        && stem
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && extension == "png"
+}
+
+/// Delete cached provider artwork that no game references anymore. Only
+/// `Provider::download` file names directly inside the cache directory are
+/// candidates: custom art elsewhere, unrecognized files, and referenced
+/// images are never touched, and one locked file never stops the pass.
+pub fn cleanup_artwork_cache(library: &Library, cache_dir: &Path) -> ArtworkCleanupReport {
+    let mut report = ArtworkCleanupReport::default();
+    let mut referenced: HashSet<PathBuf> = HashSet::new();
+    for game in &library.games {
+        for path in [
+            game.cover.as_ref(),
+            game.metadata.background.as_ref(),
+            game.metadata.logo.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            referenced.insert(path.clone());
+            referenced.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()));
+        }
+    }
+    if cache_dir.is_symlink() {
+        report
+            .errors
+            .push("Skipped linked artwork directory".into());
+        return report;
+    }
+    let entries = match std::fs::read_dir(cache_dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                report.errors.push(error.to_string());
+            }
+            return report;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                report.errors.push(error.to_string());
+                continue;
+            }
+        };
+        let path = entry.path();
+        if !is_cache_file_name(entry.file_name().as_os_str())
+            || !entry.file_type().is_ok_and(|kind| kind.is_file())
+        {
+            continue;
+        }
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if referenced.contains(&canonical) || referenced.contains(&path) {
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => report.removed += 1,
+            Err(error) => report.errors.push(format!("{}: {error}", path.display())),
+        }
+    }
+    report
+}
+
 // --- Preservation-aware import merges (behavior carried over from the shell) ---
 
 fn steam_handle(app_id: u32) -> String {
@@ -613,10 +764,22 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
         }
     }
     for game in &imported.games {
-        let handle = format!("epic:{}", game.app_name.to_lowercase());
+        let installed = game.install_location.is_some();
+        let handle = format!("epic:{}", game.app_name.to_ascii_lowercase());
         if let Some(existing) = library.games.iter_mut().find(|g| g.handle() == handle) {
-            if imported.warnings.is_empty() {
-                existing.installed = Some(true);
+            if installed || imported.warnings.is_empty() {
+                existing.installed = Some(installed);
+            }
+            if let Target::Epic {
+                catalog_namespace,
+                catalog_item_id,
+                ..
+            } = &mut existing.target
+                && !game.catalog_namespace.is_empty()
+                && !game.catalog_item_id.is_empty()
+            {
+                catalog_namespace.clone_from(&game.catalog_namespace);
+                catalog_item_id.clone_from(&game.catalog_item_id);
             }
             continue;
         }
@@ -631,6 +794,61 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
             favorite: false,
             last_launched: None,
             cover: None,
+            installed: Some(installed),
+            hidden: false,
+        })?;
+        added += 1;
+    }
+    Ok(added)
+}
+
+pub fn merge_xbox_import(library: &mut Library, imported: &xbox::ImportResult) -> Result<usize> {
+    let mut added = 0;
+    if imported.warnings.is_empty() {
+        for game in &mut library.games {
+            if matches!(game.target, Target::Xbox { .. } | Target::XboxStore { .. }) {
+                game.installed = Some(false);
+            }
+        }
+    }
+    for game in &imported.games {
+        let package_match =
+            library.index_of(&format!("xbox:{}", game.package_id.to_ascii_lowercase()));
+        let existing = match (&game.product_id, package_match) {
+            (Some(id), package_match) => library
+                .index_of(&format!("xbox-store:{id}"))
+                .or(package_match
+                    .filter(|index| matches!(library.games[*index].target, Target::Xbox { .. }))),
+            (None, Some(index)) => Some(index),
+            (None, None) => {
+                let family = xbox::package_family(&game.package_id).to_ascii_lowercase();
+                library.games.iter().position(|existing| {
+                    matches!(&existing.target, Target::XboxStore { package_families, .. } if package_families.contains(&family))
+                })
+            }
+        };
+        if let Some(index) = existing {
+            let existing = &mut library.games[index];
+            match &mut existing.target {
+                Target::XboxStore { package_id, .. } => *package_id = Some(game.package_id.clone()),
+                Target::Xbox { product_id, .. } if game.product_id.is_some() => {
+                    product_id.clone_from(&game.product_id)
+                }
+                _ => {}
+            }
+            existing.installed = Some(true);
+            continue;
+        }
+        library.add(Game {
+            metadata: Default::default(),
+            name: game.name.clone(),
+            target: Target::Xbox {
+                package_id: game.package_id.clone(),
+                product_id: game.product_id.clone(),
+            },
+            favorite: false,
+            last_launched: None,
+            cover: None,
             installed: Some(true),
             hidden: false,
         })?;
@@ -639,35 +857,102 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
     Ok(added)
 }
 
-/// Fold an Xbox scan into the library. Matching is case-insensitive on the
-/// package moniker for the same reason as Epic.
-pub fn merge_xbox_import(library: &mut Library, imported: &xbox::ImportResult) -> Result<usize> {
-    let mut added = 0;
-    if imported.warnings.is_empty() {
-        for game in &mut library.games {
-            if matches!(game.target, Target::Xbox { .. }) {
-                game.installed = Some(false);
-            }
+pub fn merge_game_pass(library: &mut Library, mut catalog: game_pass::Catalog) -> Result<usize> {
+    let added = upsert_xbox_store_products(library, catalog.games)?;
+    for game in &mut library.games {
+        if let Target::XboxStore {
+            product_id,
+            game_pass,
+            game_pass_plans,
+            ..
+        } = &mut game.target
+        {
+            let id = product_id.to_ascii_uppercase();
+            *game_pass = catalog.ids.contains(&id);
+            *game_pass_plans = catalog.plans.remove(&id).unwrap_or_default();
         }
     }
-    for game in &imported.games {
-        let handle = format!("xbox:{}", game.package_id.to_lowercase());
-        if let Some(existing) = library.games.iter_mut().find(|g| g.handle() == handle) {
-            if imported.warnings.is_empty() {
-                existing.installed = Some(true);
+    Ok(added)
+}
+
+#[cfg(any(feature = "desktop", test))]
+fn merge_xbox_purchases(library: &mut Library, products: Vec<game_pass::Product>) -> Result<usize> {
+    let owned: std::collections::HashSet<_> =
+        products.iter().map(|product| product.id.clone()).collect();
+    let added = upsert_xbox_store_products(library, products)?;
+    for game in &mut library.games {
+        if let Target::XboxStore {
+            product_id,
+            account_owned,
+            ..
+        } = &mut game.target
+        {
+            *account_owned = owned.contains(&product_id.to_ascii_uppercase());
+        }
+    }
+    Ok(added)
+}
+
+fn upsert_xbox_store_products(
+    library: &mut Library,
+    products: Vec<game_pass::Product>,
+) -> Result<usize> {
+    let mut added = 0;
+    for product in products {
+        let handle = format!("xbox-store:{}", product.id);
+        if let Some(index) = library.index_of(&handle) {
+            if let Target::XboxStore {
+                package_families, ..
+            } = &mut library.games[index].target
+            {
+                package_families.extend(product.package_families);
+                package_families.sort_unstable();
+                package_families.dedup();
             }
+            continue;
+        }
+        if let Some(game) = library
+            .games
+            .iter_mut()
+            .find(|existing| match &existing.target {
+                Target::Xbox {
+                    product_id: Some(id),
+                    ..
+                } => id.eq_ignore_ascii_case(&product.id),
+                Target::Xbox { package_id, .. } => product
+                    .package_families
+                    .contains(&xbox::package_family(package_id).to_ascii_lowercase()),
+                _ => false,
+            })
+        {
+            let Target::Xbox { package_id, .. } = &game.target else {
+                unreachable!()
+            };
+            game.target = Target::XboxStore {
+                product_id: product.id,
+                package_id: Some(package_id.clone()),
+                package_families: product.package_families,
+                game_pass: false,
+                account_owned: false,
+                game_pass_plans: Vec::new(),
+            };
             continue;
         }
         library.add(Game {
             metadata: Default::default(),
-            name: game.name.clone(),
-            target: Target::Xbox {
-                package_id: game.package_id.clone(),
+            name: product.name,
+            target: Target::XboxStore {
+                product_id: product.id,
+                package_id: None,
+                package_families: product.package_families,
+                game_pass: false,
+                account_owned: false,
+                game_pass_plans: Vec::new(),
             },
             favorite: false,
             last_launched: None,
             cover: None,
-            installed: Some(true),
+            installed: Some(false),
             hidden: false,
         })?;
         added += 1;
@@ -858,6 +1143,108 @@ mod tests {
         let before = library.clone();
         assert!(apply_metadata_result(&mut library, &baseline, 730, fetched, true).is_err());
         assert_eq!(library, before);
+    }
+
+    #[test]
+    fn cover_only_fetch_settings_skip_art_and_never_replace_it() {
+        let settings = metadata::Settings::default();
+        let mut game = Game {
+            metadata: Default::default(),
+            name: "Covered".into(),
+            target: Target::Steam { app_id: 620 },
+            favorite: false,
+            last_launched: None,
+            cover: None,
+            installed: None,
+            hidden: false,
+        };
+        // A missing cover is the only requested field; replacement is forced off.
+        let request = settings_for_fetch(&settings, &game, true, true);
+        assert!(request.download_cover);
+        assert!(!request.download_text);
+        assert!(!request.download_background);
+        assert!(!request.download_logo);
+        assert!(request.any_fields());
+        // Existing art (custom or downloaded) makes the request a no-op.
+        game.cover = Some(PathBuf::from("custom.png"));
+        let skipped = settings_for_fetch(&settings, &game, true, true);
+        assert!(!skipped.download_cover);
+        assert!(!skipped.any_fields());
+        // Full fetches keep their explicit replacement semantics.
+        assert!(settings_for_fetch(&settings, &game, false, true).download_cover);
+        assert!(!settings_for_fetch(&settings, &game, false, false).download_cover);
+    }
+
+    fn cover_library(cover: Option<PathBuf>) -> Library {
+        Library {
+            schema_version: 1,
+            games: vec![Game {
+                metadata: Default::default(),
+                name: "Art".into(),
+                target: Target::Steam { app_id: 42 },
+                favorite: false,
+                last_launched: None,
+                cover,
+                installed: None,
+                hidden: false,
+            }],
+        }
+    }
+
+    #[test]
+    fn artwork_cleanup_removes_only_unreferenced_cache_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("artwork");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("0123456789abcdef.png"), "unused").unwrap();
+        fs::write(cache.join("fedcba9876543210.png"), "referenced").unwrap();
+        fs::write(cache.join("notes.txt"), "not cache-named").unwrap();
+        fs::write(cache.join("0123456789abc.png"), "wrong length").unwrap();
+        fs::write(cache.join("0123456789ABCDEF.png"), "uppercase").unwrap();
+        fs::create_dir_all(cache.join("nested")).unwrap();
+        fs::write(cache.join("nested").join("aaaaaaaaaaaaaaaa.png"), "nested").unwrap();
+        let library = cover_library(Some(cache.join("fedcba9876543210.png")));
+        let report = cleanup_artwork_cache(&library, &cache);
+        assert_eq!(report.removed, 1);
+        assert!(report.errors.is_empty());
+        assert!(!cache.join("0123456789abcdef.png").exists());
+        assert!(cache.join("fedcba9876543210.png").is_file());
+        assert!(cache.join("notes.txt").is_file());
+        assert!(cache.join("0123456789abc.png").is_file());
+        assert!(cache.join("0123456789ABCDEF.png").is_file());
+        assert!(cache.join("nested").join("aaaaaaaaaaaaaaaa.png").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_skips_linked_cache_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("artwork");
+        let external = dir.path().join("aaaaaaaaaaaaaaaa.png");
+        fs::write(&external, "external").unwrap();
+        std::os::unix::fs::symlink(dir.path(), &cache).unwrap();
+        let report = cleanup_artwork_cache(&Library::default(), &cache);
+        assert_eq!(report.removed, 0);
+        assert!(external.exists());
+    }
+
+    #[test]
+    fn artwork_cleanup_tolerates_missing_references_and_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("artwork");
+        let mut library = cover_library(Some(cache.join("aaaaaaaaaaaaaaaa.png")));
+        library.games[0].metadata.background = Some(PathBuf::from("/elsewhere/custom.png"));
+        // No cache directory yet: the pass is a no-op, never an error.
+        let report = cleanup_artwork_cache(&library, &cache);
+        assert_eq!(report.removed, 0);
+        assert!(report.errors.is_empty());
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("aaaaaaaaaaaaaaaa.png"), "referenced").unwrap();
+        fs::write(cache.join("bbbbbbbbbbbbbbbb.png"), "orphan").unwrap();
+        let report = cleanup_artwork_cache(&library, &cache);
+        assert_eq!(report.removed, 1);
+        assert!(cache.join("aaaaaaaaaaaaaaaa.png").is_file());
+        assert!(!cache.join("bbbbbbbbbbbbbbbb.png").exists());
     }
 
     #[test]
@@ -1097,6 +1484,209 @@ mod tests {
     }
 
     #[test]
+    fn game_pass_matches_local_games_and_retains_edits_when_availability_changes() {
+        let product_id = "9P8LR42PTRGJ";
+        let installed = xbox::parse_appx(
+            r#"{
+            "Name":"Local title",
+            "PackageFamilyName":"Example_pc",
+            "app_user_model_id":"Example_pc!Game"
+        }"#,
+        );
+        let catalog = || game_pass::Catalog {
+            plans: Default::default(),
+            ids: [product_id.into()].into_iter().collect(),
+            games: vec![game_pass::Product {
+                id: product_id.into(),
+                name: "Catalog title".into(),
+                package_families: vec!["example_pc".into()],
+            }],
+        };
+        let mut library = Library::default();
+        merge_xbox_import(&mut library, &installed).unwrap();
+        library.games[0].name = "Custom title".into();
+        library.games[0].favorite = true;
+        library.games[0].last_launched = Some(42);
+        assert_eq!(merge_game_pass(&mut library, catalog()).unwrap(), 0);
+        assert_eq!(library.games.len(), 1);
+        assert_eq!(library.games[0].name, "Custom title");
+        assert_eq!(library.games[0].installed, Some(true));
+        let handle = library.games[0].handle();
+        assert_eq!(library.index_of("xbox:example_pc!game"), Some(0));
+
+        merge_xbox_import(&mut library, &xbox::ImportResult::default()).unwrap();
+        assert_eq!(library.games[0].installed, Some(false));
+        assert_eq!(merge_xbox_import(&mut library, &installed).unwrap(), 0);
+        assert_eq!(library.games[0].installed, Some(true));
+
+        merge_game_pass(
+            &mut library,
+            game_pass::Catalog {
+                plans: Default::default(),
+                ids: ["9NNM7PKZN3JF".into()].into_iter().collect(),
+                games: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            library.games[0].target,
+            Target::XboxStore {
+                game_pass: false,
+                ..
+            }
+        ));
+        assert!(library.games[0].favorite);
+        assert_eq!(library.games[0].last_launched, Some(42));
+        assert_eq!(library.games[0].handle(), handle);
+        assert_eq!(library.games.len(), 1);
+
+        let mut fresh = Library::default();
+        merge_game_pass(&mut fresh, catalog()).unwrap();
+        assert_eq!(fresh.games[0].installed, Some(false));
+        assert_eq!(merge_xbox_import(&mut fresh, &installed).unwrap(), 0);
+        assert_eq!(fresh.games[0].installed, Some(true));
+        assert_eq!(fresh.games[0].handle(), handle);
+    }
+
+    #[test]
+    fn account_purchases_stay_visible_independent_of_game_pass_and_keep_metadata() {
+        let mut library = Library::default();
+        let product = || game_pass::Product {
+            id: "9P8LR42PTRGJ".into(),
+            name: "Example".into(),
+            package_families: vec!["example_pc".into()],
+        };
+        merge_xbox_purchases(&mut library, vec![product()]).unwrap();
+        let game = &mut library.games[0];
+        assert_eq!(game.installed, Some(false));
+        game.favorite = true;
+        game.name = "My Example".into();
+        merge_game_pass(
+            &mut library,
+            game_pass::Catalog {
+                ids: ["9P8LR42PTRGJ".into()].into_iter().collect(),
+                games: vec![product()],
+                plans: Default::default(),
+            },
+        )
+        .unwrap();
+        assert_eq!(library.games.len(), 1);
+        assert!(matches!(
+            library.games[0].target,
+            Target::XboxStore {
+                account_owned: true,
+                game_pass: true,
+                ..
+            }
+        ));
+        merge_xbox_purchases(&mut library, Vec::new()).unwrap();
+        assert!(matches!(
+            library.games[0].target,
+            Target::XboxStore {
+                account_owned: false,
+                game_pass: true,
+                ..
+            }
+        ));
+        assert!(library.games[0].favorite);
+        assert_eq!(library.games[0].name, "My Example");
+    }
+
+    #[test]
+    fn game_pass_refresh_updates_plan_membership_without_replacing_saved_games() {
+        let id = "9P8LR42PTRGJ";
+        let mut library = Library::default();
+        merge_game_pass(
+            &mut library,
+            game_pass::Catalog {
+                plans: [(
+                    id.into(),
+                    vec![game_pass::Plan::Pc, game_pass::Plan::Ultimate],
+                )]
+                .into_iter()
+                .collect(),
+                ids: [id.into()].into_iter().collect(),
+                games: vec![game_pass::Product {
+                    id: id.into(),
+                    name: "Catalog title".into(),
+                    package_families: vec!["example_pc".into()],
+                }],
+            },
+        )
+        .unwrap();
+        library.games[0].name = "Custom title".into();
+
+        assert_eq!(
+            merge_game_pass(
+                &mut library,
+                game_pass::Catalog {
+                    plans: [(id.into(), vec![game_pass::Plan::Ultimate])]
+                        .into_iter()
+                        .collect(),
+                    ids: [id.into()].into_iter().collect(),
+                    games: Vec::new(),
+                }
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(library.games[0].name, "Custom title");
+        assert!(matches!(&library.games[0].target, Target::XboxStore {
+            game_pass: true, game_pass_plans, ..
+        } if game_pass_plans == &[game_pass::Plan::Ultimate]));
+    }
+
+    #[test]
+    fn xbox_store_id_distinguishes_catalog_editions_that_share_one_package() {
+        let id = "9P8LR42PTRGJ";
+        let other_edition = "9NNM7PKZN3JF";
+        let scan = xbox::ImportResult {
+            games: vec![xbox::XboxGame {
+                name: "Local title".into(),
+                package_id: "Example_PC!Game".into(),
+                product_id: Some(id.into()),
+                install_location: None,
+            }],
+            warnings: vec![],
+        };
+        let catalog = || game_pass::Catalog {
+            plans: Default::default(),
+            ids: [other_edition.into(), id.into()].into_iter().collect(),
+            games: [other_edition, id]
+                .into_iter()
+                .map(|id| game_pass::Product {
+                    id: id.into(),
+                    name: id.into(),
+                    package_families: vec!["example_pc".into()],
+                })
+                .collect(),
+        };
+
+        for catalog_first in [true, false] {
+            let mut library = Library::default();
+            if catalog_first {
+                merge_game_pass(&mut library, catalog()).unwrap();
+                merge_xbox_import(&mut library, &scan).unwrap();
+            } else {
+                merge_xbox_import(&mut library, &scan).unwrap();
+                merge_game_pass(&mut library, catalog()).unwrap();
+            }
+            assert_eq!(library.games.len(), 2);
+            assert_eq!(
+                library.games[library.index_of(&format!("xbox-store:{id}")).unwrap()].installed,
+                Some(true)
+            );
+            assert_eq!(
+                library.games[library
+                    .index_of(&format!("xbox-store:{other_edition}"))
+                    .unwrap()]
+                .installed,
+                Some(false)
+            );
+        }
+    }
+
+    #[test]
     fn epic_merge_matches_case_insensitively() {
         let mut library = Library::default();
         library
@@ -1119,7 +1709,7 @@ mod tests {
             games: vec![epic::EpicGame {
                 app_name: "FORTNITE".into(),
                 display_name: "Fortnite".into(),
-                install_location: PathBuf::from("/games/fn"),
+                install_location: Some(PathBuf::from("/games/fn")),
                 catalog_namespace: "fn".into(),
                 catalog_item_id: "abc".into(),
             }],
@@ -1241,6 +1831,100 @@ mod tests {
         assert_eq!(cache.len(), 2, "re-insert replaces without growing");
         assert_eq!(cache.get(&k2).unwrap().width, 22);
     }
+
+    #[test]
+    fn physical_copies_save_edit_delete_and_survive_backup() {
+        let mut library = Library::default();
+        let saved = save_editor_game(
+            &mut library,
+            None,
+            Game {
+                metadata: Default::default(),
+                name: "Chrono Trigger".into(),
+                target: Target::Physical {
+                    id: "ABC-123".into(),
+                    platform: "Super Nintendo".into(),
+                    format: "Cartridge".into(),
+                },
+                favorite: false,
+                last_launched: None,
+                cover: None,
+                installed: None,
+                hidden: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.handle(), "physical:abc-123");
+        assert_eq!(saved.installed, None);
+        // Store entries still require imports.
+        assert!(
+            save_editor_game(
+                &mut library,
+                None,
+                Game {
+                    target: Target::Steam { app_id: 10 },
+                    ..saved.clone()
+                },
+            )
+            .is_err()
+        );
+
+        // Concurrent favorite/metadata edits survive a platform correction,
+        // and the catalogue ID never changes.
+        let handle = saved.handle();
+        library.games[0].favorite = true;
+        library.games[0].metadata.description = "Arrived while editing".into();
+        let mut edited = saved.clone();
+        edited.name = "Chrono Trigger (box wear)".into();
+        edited.target = Target::Physical {
+            id: "different-id".into(),
+            platform: "SNES".into(),
+            format: "Boxed".into(),
+        };
+        let updated = save_editor_game(&mut library, Some(&handle), edited).unwrap();
+        assert_eq!(updated.handle(), handle, "catalogue ID is stable");
+        assert!(updated.favorite);
+        assert_eq!(updated.metadata.description, "Arrived while editing");
+        assert!(matches!(&updated.target, Target::Physical { platform, .. } if platform == "SNES"));
+
+        // Switching a physical entry to a store target is rejected.
+        let mut hijack = updated.clone();
+        hijack.target = Target::Steam { app_id: 10 };
+        assert!(save_editor_game(&mut library, Some(&handle), hijack).is_err());
+
+        // Physical copies delete instead of hiding, like executables.
+        let outcome = remove_game(&mut library, &handle).unwrap();
+        assert!(outcome.removed && !outcome.hidden);
+        assert!(library.index_of(&handle).is_none());
+
+        // Backup round-trips physical records with validation.
+        let mut library = Library::default();
+        add_physical_game(
+            &mut library,
+            "Chrono Trigger",
+            "abc-123",
+            "Super Nintendo",
+            "Cartridge",
+        )
+        .unwrap();
+        assert!(add_physical_game(&mut library, "Copy", "ABC-123", "SNES", "Loose").is_err());
+        assert!(add_physical_game(&mut library, "Bad", "no spaces!", "SNES", "Loose").is_err());
+        let backup = BackupFile {
+            version: 1,
+            library,
+            workspace: Workspace::default(),
+            settings: metadata::Settings::default(),
+        };
+        let parsed = parse_backup(&serde_json::to_string(&backup).unwrap()).unwrap();
+        assert_eq!(parsed.library.games.len(), 1);
+        assert_eq!(parsed.library.games[0].handle(), "physical:abc-123");
+        let dir = tempfile::tempdir().unwrap();
+        restore_backup_files(dir.path(), &parsed).unwrap();
+        assert_eq!(
+            Library::load(&dir.path().join("library.json")).unwrap(),
+            parsed.library
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1254,6 +1938,7 @@ mod bridge {
     use super::*;
     use crate::launch::LaunchPlan;
     use std::{
+        fs,
         path::Path,
         sync::Mutex,
         time::{SystemTime, UNIX_EPOCH},
@@ -1302,7 +1987,11 @@ mod bridge {
         pub paths: AppPaths,
         inner: Mutex<StateInner>,
         write_gate: tauri::async_runtime::Mutex<()>,
+        // A download can be on disk before its library reference is committed.
+        artwork_gate: tauri::async_runtime::RwLock<()>,
         thumb_cache: Mutex<ThumbCache>,
+        xbox_sign_in:
+            tauri::async_runtime::Mutex<Option<std::sync::Arc<crate::xbox_account::SignIn>>>,
     }
 
     /// Load persisted state at startup. A damaged or future `library.json`
@@ -1335,7 +2024,9 @@ mod bridge {
         Ok(AppState {
             paths,
             write_gate: tauri::async_runtime::Mutex::new(()),
+            artwork_gate: tauri::async_runtime::RwLock::new(()),
             thumb_cache: Mutex::new(ThumbCache::new(256)),
+            xbox_sign_in: tauri::async_runtime::Mutex::new(None),
             inner: Mutex::new(StateInner {
                 library,
                 workspace,
@@ -1606,6 +2297,7 @@ mod bridge {
         state: State<'_, AppState>,
         choice: ImageChoiceDto,
     ) -> Result<ThumbnailDto, String> {
+        let _artwork = state.artwork_gate.read().await;
         let cache = state.paths.artwork.clone();
         tauri::async_runtime::spawn_blocking(move || -> Result<ThumbnailDto> {
             let client = metadata::Provider::new()?;
@@ -1653,20 +2345,19 @@ mod bridge {
                 .map_err(|_| "Application state is unavailable".to_string())?;
             inner
                 .library
-                .games
-                .iter()
-                .find(|game| game.handle() == handle)
-                .cloned()
+                .index_of(&handle)
+                .map(|index| inner.library.games[index].clone())
                 .context("That game is no longer in the library")
                 .map_err(fail)?
         };
-        let installation =
-            matches!(game.target, Target::Steam { .. }) && game.installed == Some(false);
+        let installation = launch::is_install(&game);
         let dispatched = tauri::async_runtime::spawn_blocking(move || -> Result<String> {
             let plan = launch::plan(&game)?;
             let label = match &plan {
                 LaunchPlan::Executable { path, .. } => path.to_string_lossy().into_owned(),
-                LaunchPlan::Steam(uri) | LaunchPlan::Epic(uri) => uri.clone(),
+                LaunchPlan::Steam(uri) | LaunchPlan::Epic(uri) | LaunchPlan::XboxStore(uri) => {
+                    uri.clone()
+                }
                 LaunchPlan::Xbox(moniker) => moniker.clone(),
             };
             // Reap executable children on a detached thread so the launcher
@@ -1758,29 +2449,22 @@ mod bridge {
             .await
             .map_err(|error| format!("Background task failed: {error}"))?
             .map_err(fail)?;
+        if imported.games.is_empty() && !imported.warnings.is_empty() {
+            let total = snapshot(&state)?.0.games.len();
+            return Ok(ImportReport {
+                added: 0,
+                warnings: imported.warnings,
+                total,
+            });
+        }
         let warnings = imported.warnings.clone();
-        let _write = state.write_gate.lock().await;
-        let (snapshot, paths) = snapshot(&state)?;
         let (next, added) =
-            tauri::async_runtime::spawn_blocking(move || -> Result<(Library, usize)> {
-                let mut next = snapshot;
-                let added = merge_epic_import(&mut next, &imported)?;
-                next.save(&paths.library)?;
-                Ok((next, added))
-            })
-            .await
-            .map_err(|error| format!("Background task failed: {error}"))?
-            .map_err(fail)?;
-        let total = next.games.len();
-        state
-            .inner
-            .lock()
-            .map_err(|_| "Application state is unavailable".to_string())?
-            .library = next;
+            persist_library_result(&state, move |library| merge_epic_import(library, &imported))
+                .await?;
         Ok(ImportReport {
             added,
             warnings,
-            total,
+            total: next.games.len(),
         })
     }
 
@@ -1798,29 +2482,157 @@ mod bridge {
             .map_err(|error| format!("Background task failed: {error}"))?
             .map_err(fail)?;
         let warnings = imported.warnings.clone();
-        let _write = state.write_gate.lock().await;
-        let (snapshot, paths) = snapshot(&state)?;
         let (next, added) =
-            tauri::async_runtime::spawn_blocking(move || -> Result<(Library, usize)> {
-                let mut next = snapshot;
-                let added = merge_xbox_import(&mut next, &imported)?;
-                next.save(&paths.library)?;
-                Ok((next, added))
-            })
-            .await
-            .map_err(|error| format!("Background task failed: {error}"))?
-            .map_err(fail)?;
-        let total = next.games.len();
-        state
-            .inner
-            .lock()
-            .map_err(|_| "Application state is unavailable".to_string())?
-            .library = next;
+            persist_library_result(&state, move |library| merge_xbox_import(library, &imported))
+                .await?;
         Ok(ImportReport {
             added,
             warnings,
-            total,
+            total: next.games.len(),
         })
+    }
+
+    #[tauri::command]
+    pub async fn xbox_owned_begin(state: State<'_, AppState>) -> Result<String, String> {
+        let mut current = state.xbox_sign_in.lock().await;
+        if current.is_some() {
+            return Err("An Xbox sign-in is already in progress".into());
+        }
+        let sign_in = tauri::async_runtime::spawn_blocking(|| -> Result<_> {
+            let sign_in = crate::xbox_account::SignIn::start()?;
+            open::that_detached(format!(
+                "https://www.microsoft.com/link?otc={}",
+                sign_in.user_code()
+            ))
+            .context("Cannot open Microsoft sign-in")?;
+            Ok(sign_in)
+        })
+        .await
+        .map_err(fail)?
+        .map_err(fail)?;
+        let code = sign_in.user_code().to_owned();
+        *current = Some(std::sync::Arc::new(sign_in));
+        Ok(code)
+    }
+
+    #[tauri::command]
+    pub async fn xbox_owned_cancel(state: State<'_, AppState>) -> Result<(), String> {
+        if let Some(sign_in) = state.xbox_sign_in.lock().await.take() {
+            sign_in.cancel();
+        }
+        Ok(())
+    }
+
+    #[tauri::command]
+    pub async fn xbox_owned_finish(
+        state: State<'_, AppState>,
+        code: String,
+        market: String,
+        language: String,
+    ) -> Result<usize, String> {
+        let sign_in = state
+            .xbox_sign_in
+            .lock()
+            .await
+            .as_ref()
+            .filter(|sign_in| sign_in.user_code() == code)
+            .cloned()
+            .ok_or_else(|| "Start Xbox sign-in again".to_owned())?;
+        let pending = sign_in.clone();
+        let imported = tauri::async_runtime::spawn_blocking(move || {
+            let market = game_pass::market_from_system(market);
+            pending.import(&market, &language)
+        })
+        .await;
+        let mut current = state.xbox_sign_in.lock().await;
+        if !current
+            .as_ref()
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &sign_in))
+        {
+            return Err("Xbox sign-in cancelled".into());
+        }
+        *current = None;
+        let products = imported.map_err(fail)?.map_err(fail)?;
+        let count = products.len();
+        persist_library_result(&state, move |library| {
+            merge_xbox_purchases(library, products)
+        })
+        .await?;
+        Ok(count)
+    }
+
+    #[tauri::command]
+    pub async fn import_game_pass(
+        state: State<'_, AppState>,
+        market: String,
+        language: String,
+        force: bool,
+    ) -> Result<bool, String> {
+        let cache_file = state.paths.data_dir.join("game-pass-plan-catalog.txt");
+        let known_products: std::collections::HashSet<_> = state
+            .inner
+            .lock()
+            .map_err(fail)?
+            .library
+            .games
+            .iter()
+            .filter_map(|game| match &game.target {
+                Target::XboxStore { product_id, .. } => Some(product_id.to_ascii_uppercase()),
+                _ => None,
+            })
+            .collect();
+        let cache_path = cache_file.clone();
+        let fetched = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
+            let market = game_pass::market_from_system(market);
+            let cache_key = format!("{market}/{language}");
+            let same_market =
+                !force && fs::read_to_string(&cache_path).is_ok_and(|value| value == cache_key);
+            if same_market
+                && !known_products.is_empty()
+                && fs::metadata(&cache_path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age < std::time::Duration::from_secs(24 * 60 * 60))
+            {
+                return Ok(None);
+            }
+            let known_products = if same_market {
+                known_products
+            } else {
+                Default::default()
+            };
+            game_pass::fetch(&market, &language, &known_products)
+                .map(|catalog| Some((catalog, cache_key)))
+        })
+        .await
+        .map_err(|error| format!("Background task failed: {error}"))?
+        .map_err(fail)?;
+        let Some((catalog, cache_key)) = fetched else {
+            return Ok(false);
+        };
+        persist_library_result(&state, move |library| merge_game_pass(library, catalog)).await?;
+        if let Err(error) =
+            tauri::async_runtime::spawn_blocking(move || fs::write(cache_file, cache_key))
+                .await
+                .map_err(fail)?
+        {
+            eprintln!("Cannot update Game Pass refresh time: {error}");
+        }
+        Ok(true)
+    }
+
+    #[tauri::command]
+    pub async fn open_store_library(store: String) -> Result<(), String> {
+        let uri = match store.as_str() {
+            "Epic" => "com.epicgames.launcher://store/library",
+            "Xbox" => "ms-windows-store://mylibrary",
+            _ => return Err("Unknown store library".into()),
+        };
+        tauri::async_runtime::spawn_blocking(move || open::that_detached(uri))
+            .await
+            .map_err(fail)?
+            .map_err(|error| format!("Cannot open the {store} library: {error}"))
     }
 
     // --- Metadata ---
@@ -1875,6 +2687,7 @@ mod bridge {
         state: State<'_, AppState>,
         input: MetadataFetchInput,
     ) -> Result<MetadataFetchResult, String> {
+        let _artwork = state.artwork_gate.read().await;
         if input.app_id == 0 {
             return Err("Steam app ID must be positive".to_string());
         }
@@ -1893,13 +2706,24 @@ mod bridge {
                 .map_err(fail)?;
             (
                 game.clone(),
-                inner.settings.for_game(&game, input.replace),
+                settings_for_fetch(&inner.settings, &game, input.covers_only, input.replace),
                 state.paths.artwork.clone(),
             )
         };
+        // Nothing to request (every enabled field is already filled): report
+        // the game unchanged instead of spending a network round-trip.
+        if !settings.any_fields() {
+            return Ok(MetadataFetchResult {
+                game: baseline,
+                warnings: Vec::new(),
+            });
+        }
+        if input.covers_only && metadata::app_id(&baseline) != Some(input.app_id) {
+            return Err("The Steam match changed before the cover download".into());
+        }
         let key = opt_input(input.api_key).unwrap_or_default();
         let app_id = input.app_id;
-        let replace = input.replace;
+        let replace = input.replace && !input.covers_only;
         let fetched = tauri::async_runtime::spawn_blocking(move || -> Result<metadata::Fetched> {
             let client = metadata::Provider::new()?;
             client.fetch(app_id, &settings, &key, &cache)
@@ -1907,6 +2731,18 @@ mod bridge {
         .await
         .map_err(|error| format!("Background task failed: {error}"))?
         .map_err(fail)?;
+        if fetched.metadata.sources.is_empty() {
+            if !input.covers_only {
+                return Err(format!(
+                    "No metadata downloaded. {}",
+                    fetched.warnings.join(" ")
+                ));
+            }
+            return Ok(MetadataFetchResult {
+                game: baseline,
+                warnings: fetched.warnings,
+            });
+        }
         let warnings = fetched.warnings.clone();
         let (_, game) = persist_library_result(&state, move |library| {
             apply_metadata_result(library, &baseline, app_id, fetched, replace)
@@ -1922,6 +2758,7 @@ mod bridge {
         kind: String,
         choice: ImageChoiceDto,
     ) -> Result<Game, String> {
+        let _artwork = state.artwork_gate.read().await;
         let kind = parse_image_kind(&kind).map_err(fail)?;
         let cache = state.paths.artwork.clone();
         let source = choice.source.clone();
@@ -1964,6 +2801,26 @@ mod bridge {
             .find(|game| game.handle() == lookup)
             .context("That game is no longer in the library")
             .map_err(fail)
+    }
+
+    /// Remove provider cache files under `artwork/` that no entry references.
+    /// Pure deletion of unreferenced files; the library is never rewritten.
+    #[tauri::command]
+    pub async fn artwork_cleanup(
+        state: State<'_, AppState>,
+    ) -> Result<ArtworkCleanupReport, String> {
+        let _artwork = state.artwork_gate.write().await;
+        let _write = state.write_gate.lock().await;
+        let (library, artwork) = {
+            let inner = state
+                .inner
+                .lock()
+                .map_err(|_| "Application state is unavailable".to_string())?;
+            (inner.library.clone(), state.paths.artwork.clone())
+        };
+        tauri::async_runtime::spawn_blocking(move || cleanup_artwork_cache(&library, &artwork))
+            .await
+            .map_err(|error| format!("Background task failed: {error}"))
     }
 
     // --- Workspace and settings ---

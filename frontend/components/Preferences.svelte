@@ -15,6 +15,7 @@
     folder,
     preview,
     fill,
+    cleanup,
   }: {
     workspace: Workspace;
     settings: Settings;
@@ -24,7 +25,8 @@
     restore: () => Promise<void>;
     folder: () => void;
     preview: (workspace: Workspace) => void;
-    fill: () => void;
+    fill: (mode: 'all' | 'covers') => void;
+    cleanup: () => Promise<string>;
   } = $props();
   let draft = $state<Workspace>(
     untrack(() => structuredClone($state.snapshot(workspace))),
@@ -37,6 +39,8 @@
   let tab = $state('Appearance');
   let error = $state('');
   let pending = $state(false);
+  let cleanupMessage = $state('');
+  let confirmCleanup = $state(false);
   let alive = true;
   onDestroy(() => (alive = false));
   const skinKeys: (keyof Skin)[] = [
@@ -237,12 +241,17 @@
       SteamGridDB asks for a session key when fetching artwork. Keys are never
       saved to the library.
     </p>
-    <Button variant="secondary" onclick={fill}
+    <Button variant="secondary" onclick={() => fill('all')}
       ><Icon name="refresh" />Fill missing information for library</Button
     >
+    <Button variant="secondary" onclick={() => fill('covers')}
+      ><Icon name="image" />Fill missing covers</Button
+    >
     <p class="field-hint">
-      Uses your saved download preferences. You can stop the queue from the
-      status bar.
+      Fill missing information uses your saved download preferences. Fill
+      missing covers downloads only cover artwork, and only for games matched to
+      Steam that have no cover. Covers you picked or already have are never
+      replaced. You can stop either queue from the status bar.
     </p>
   {:else}
     <p class="muted">
@@ -260,14 +269,45 @@
         disabled={pending}
         onclick={() => action(restore)}
         ><Icon name="refresh" />Restore a backup</Button
+      ><Button
+        variant="secondary"
+        disabled={pending}
+        onclick={() => {
+          confirmCleanup = true;
+          cleanupMessage = '';
+        }}><Icon name="trash" />Clean unused artwork cache</Button
       ><Button variant="secondary" onclick={folder}
         ><Icon name="folder" />Open library folder</Button
       >
     </div>
+    {#if confirmCleanup}
+      <p class="field-hint">
+        Remove downloaded images unused by this library? Older backups may still
+        need them. Back up your artwork folder first if you want to keep them.
+      </p>
+      <div class="backup-actions">
+        <Button
+          variant="secondary"
+          disabled={pending}
+          onclick={() => (confirmCleanup = false)}>Keep files</Button
+        >
+        <Button
+          variant="danger"
+          disabled={pending}
+          onclick={() =>
+            action(async () => {
+              cleanupMessage = await cleanup();
+              confirmCleanup = false;
+            })}>Remove unused artwork</Button
+        >
+      </div>
+    {/if}
+    {#if cleanupMessage}<p role="status">{cleanupMessage}</p>{/if}
   {/if}
   {#if error}<p class="inline-error" role="alert">{error}</p>{/if}
   <div class="form-actions">
-    <Button variant="secondary" disabled={pending} onclick={close}>Cancel</Button
+    <Button variant="secondary" disabled={pending} onclick={close}
+      >Cancel</Button
     ><Button
       disabled={pending}
       onclick={() =>

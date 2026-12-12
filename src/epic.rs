@@ -1,19 +1,16 @@
-//! Epic Games local library scan. Mirrors the Playnite Epic reference:
-//! installed `.item` manifests under
-//! `%PROGRAMDATA%\Epic\EpicGamesLauncher\Data\Manifests`, filtered like
-//! upstream (DLC without a launchable addon, engine plugins, missing folders).
-//! No login, no account catalog, no download/install watching yet.
+//! Epic Games Launcher install manifests and local catalog metadata.
 
 use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::{fs, io::Read};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EpicGame {
     pub app_name: String,
     pub display_name: String,
-    pub install_location: PathBuf,
+    pub install_location: Option<PathBuf>,
     pub catalog_namespace: String,
     pub catalog_item_id: String,
 }
@@ -52,12 +49,115 @@ pub fn default_manifest_dir() -> Option<PathBuf> {
 }
 
 pub fn import(options: ImportOptions) -> Result<ImportResult> {
-    let dir = match options.manifest_dir {
-        Some(dir) => dir,
-        None => default_manifest_dir()
-            .context("Epic import needs Windows or an explicit manifests folder")?,
+    if let Some(dir) = options.manifest_dir {
+        return scan(&dir);
+    }
+    let dir = default_manifest_dir()
+        .context("Epic import needs Windows or an explicit manifests folder")?;
+    scan_launcher_data(&dir)
+}
+
+fn scan_launcher_data(manifests: &Path) -> Result<ImportResult> {
+    let data = manifests
+        .parent()
+        .context("Epic data folder is unavailable")?;
+    let cache = data.join("Catalog").join("catcache.bin");
+    let mut imported = if manifests.try_exists()? {
+        scan(manifests)?
+    } else if cache.try_exists()? {
+        ImportResult::default()
+    } else {
+        return Ok(ImportResult {
+            games: Vec::new(),
+            warnings: vec!["Open Epic Games Launcher to load its local library.".into()],
+        });
     };
-    scan(&dir)
+    let installed: HashSet<_> = imported
+        .games
+        .iter()
+        .map(|game| game.app_name.to_ascii_lowercase())
+        .collect();
+    match read_catalog(&cache) {
+        Ok(games) => imported.games.extend(
+            games
+                .into_iter()
+                .filter(|game| !installed.contains(&game.app_name.to_ascii_lowercase())),
+        ),
+        Err(error) => imported
+            .warnings
+            .push(format!("Cannot read Epic's local catalog: {error}")),
+    }
+    Ok(imported)
+}
+
+fn read_catalog(path: &Path) -> Result<Vec<EpicGame>> {
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut bytes = String::new();
+    file.take(MAX_BYTES + 1).read_to_string(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        bail!("Epic's local catalog is too large");
+    }
+    parse_catalog(bytes.trim())
+}
+
+fn parse_catalog(encoded: &str) -> Result<Vec<EpicGame>> {
+    let decoded = base64::engine::general_purpose::STANDARD.decode(encoded)?;
+    let entries: Vec<serde_json::Value> = serde_json::from_slice(&decoded)?;
+    let mut seen = HashSet::new();
+    let mut games = Vec::new();
+    for entry in entries {
+        if entry["namespace"] == "ue"
+            || entry["sandboxType"] == "PRIVATE"
+            || !entry["categories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|category| category["path"] == "games")
+        {
+            continue;
+        }
+        let Some(title) = entry["title"]
+            .as_str()
+            .map(str::trim)
+            .filter(|title| !title.is_empty())
+        else {
+            continue;
+        };
+        for release in entry["releaseInfo"].as_array().into_iter().flatten() {
+            if !release["platform"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|platform| platform == "Windows")
+            {
+                continue;
+            }
+            let Some(app) = release["appId"].as_str().filter(|id| {
+                !id.is_empty()
+                    && id.bytes().all(|byte| {
+                        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+                    })
+            }) else {
+                continue;
+            };
+            if seen.insert(app.to_ascii_lowercase()) {
+                games.push(EpicGame {
+                    app_name: app.into(),
+                    display_name: title.into(),
+                    install_location: None,
+                    catalog_namespace: entry["namespace"].as_str().unwrap_or_default().into(),
+                    catalog_item_id: entry["id"].as_str().unwrap_or_default().into(),
+                });
+            }
+            break;
+        }
+    }
+    Ok(games)
 }
 
 pub fn scan(dir: &Path) -> Result<ImportResult> {
@@ -136,6 +236,9 @@ fn parse_manifest(path: &Path) -> Result<Option<EpicGame>> {
             display
         }
     };
+    if value["bIsIncompleteInstall"] == true {
+        return Ok(None);
+    }
     let install_location = get("InstallLocation");
     if install_location.is_empty() {
         return Ok(None);
@@ -196,7 +299,7 @@ fn parse_manifest(path: &Path) -> Result<Option<EpicGame>> {
             .replace("®", "")
             .trim()
             .to_string(),
-        install_location: install_path,
+        install_location: Some(install_path),
         catalog_namespace: get("CatalogNamespace"),
         catalog_item_id: get("CatalogItemId"),
     }))
@@ -229,6 +332,64 @@ mod tests {
             base[k] = v.clone();
         }
         base
+    }
+
+    #[test]
+    fn local_catalog_adds_uninstalled_windows_games_and_defers_to_manifests() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifests = dir.path().join("Manifests");
+        let catalog = dir.path().join("Catalog");
+        fs::create_dir(&manifests).unwrap();
+        fs::create_dir(&catalog).unwrap();
+        let cache_entry = |app: &str, platform: &str, category: &str| {
+            serde_json::json!({
+                "id": "abc",
+                "namespace": "store",
+                "title": app,
+                "categories": [{"path": category}],
+                "releaseInfo": [{"appId": app, "platform": [platform]}]
+            })
+        };
+        let rows = serde_json::json!([
+            cache_entry("installed", "Windows", "games"),
+            cache_entry("Uninstalled", "Windows", "games"),
+            cache_entry("uninstalled", "Windows", "games"),
+            cache_entry("MacOnly", "Mac", "games"),
+            cache_entry("Addon", "Windows", "addons"),
+        ]);
+        fs::write(
+            catalog.join("catcache.bin"),
+            base64::engine::general_purpose::STANDARD.encode(rows.to_string()),
+        )
+        .unwrap();
+        write_item(
+            &manifests,
+            "game.item",
+            &game_json("Installed", "Local name", dir.path(), serde_json::json!({})),
+        );
+        write_item(
+            &manifests,
+            "incomplete.item",
+            &game_json(
+                "Incomplete",
+                "Incomplete",
+                dir.path(),
+                serde_json::json!({"bIsIncompleteInstall": true}),
+            ),
+        );
+
+        let imported = scan_launcher_data(&manifests).unwrap();
+        assert!(imported.warnings.is_empty());
+        assert_eq!(imported.games.len(), 2);
+        assert_eq!(imported.games[0].display_name, "Local name");
+        assert!(imported.games[0].install_location.is_some());
+        assert_eq!(imported.games[1].app_name, "Uninstalled");
+        assert!(imported.games[1].install_location.is_none());
+
+        fs::write(catalog.join("catcache.bin"), "invalid data").unwrap();
+        let imported = scan_launcher_data(&manifests).unwrap();
+        assert_eq!(imported.games.len(), 1);
+        assert_eq!(imported.warnings.len(), 1);
     }
 
     #[test]

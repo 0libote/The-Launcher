@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Game } from '../lib/model';
-  import { lastPlayed, source } from '../lib/model';
+  import { gameAction, isLaunchable, lastPlayed, source } from '../lib/model';
   import ArtworkImage from './ArtworkImage.svelte';
   import Cover from './Cover.svelte';
   import Button from './ui/button.svelte';
@@ -32,32 +32,28 @@
     busy: boolean;
     openLink: (index: number) => void;
   } = $props();
-  const playLabel = $derived(
-    game.installed === false && game.target.kind === 'steam'
-      ? 'Install with Steam'
-      : 'Play game',
-  );
+  const action = $derived(gameAction(game));
 </script>
 
 <section class="game-details" aria-label={`${game.name} details`}>
   {#if game.metadata.background}<div class="detail-hero">
-    <ArtworkImage {game} kind="background" />
-    <div class="detail-hero-scrim" aria-hidden="true"></div>
-    <span class="detail-hero-source">{source(game)}</span>
-    <Button
-      variant="icon"
-      class="detail-hero-close"
-      onclick={close}
-      aria-label="Close game details"><Icon name="close" /></Button
-    >
-  </div>{/if}
+      <ArtworkImage {game} kind="background" />
+      <div class="detail-hero-scrim" aria-hidden="true"></div>
+      <span class="detail-hero-source">{source(game)}</span>
+      <Button
+        variant="icon"
+        class="detail-hero-close"
+        onclick={close}
+        aria-label="Close game details"><Icon name="close" /></Button
+      >
+    </div>{/if}
   {#if game.metadata.logo}<div class="detail-logo">
       <ArtworkImage {game} kind="logo" />
     </div>{/if}
   <div class="detail-identity" class:no-hero={!game.metadata.background}>
-    {#if cover || game.cover}<div class="detail-cover"
-        ><Cover {game} url={cover} /></div
-      >{/if}
+    {#if cover || game.cover}<div class="detail-cover">
+        <Cover {game} url={cover} />
+      </div>{/if}
     <div class="detail-heading">
       <div class="detail-title">
         <h2>{game.name}</h2>
@@ -82,12 +78,13 @@
         </div>{/if}
     </div>
   </div>
-  <Button class="play-button" disabled={busy} onclick={play}
-    ><Icon
-      name={game.installed === false && game.target.kind === 'steam'
-        ? 'download'
-        : 'play'}
-    />{playLabel}</Button
+  <Button
+    class="play-button"
+    disabled={busy || !isLaunchable(game)}
+    title={isLaunchable(game)
+      ? action.label
+      : 'Physical copies cannot be launched'}
+    onclick={play}><Icon name={action.icon} />{action.label}</Button
   >
   <div class="detail-columns">
     <div class="detail-main">
@@ -104,6 +101,16 @@
     <div class="detail-side">
       <h3 class="detail-section">Information</h3>
       <dl class="detail-stats">
+        {#if game.target.kind === 'physical'}
+          <div>
+            <dt>Platform</dt>
+            <dd>{game.target.platform}</dd>
+          </div>
+          <div>
+            <dt>Format</dt>
+            <dd>{game.target.format}</dd>
+          </div>
+        {/if}
         <div>
           <dt>Last played</dt>
           <dd>{lastPlayed(game.last_launched)}</dd>
@@ -111,11 +118,13 @@
         <div>
           <dt>Availability</dt>
           <dd>
-            {game.installed === true
-              ? 'Installed'
-              : game.installed === false
-                ? 'Not installed'
-                : 'Not checked'}
+            {game.target.kind === 'physical'
+              ? 'Physical copy'
+              : game.installed === true
+                ? 'Installed'
+                : game.installed === false
+                  ? 'Not installed'
+                  : 'Not checked'}
           </dd>
         </div>
         {#if game.metadata.critic_score !== null}<div>
@@ -168,7 +177,7 @@
       ><Icon name="eye" />{game.hidden
         ? 'Restore to library'
         : 'Hide from library'}</Button
-    >{#if game.target.kind === 'executable'}<Button
+    >{#if game.target.kind === 'executable' || game.target.kind === 'physical'}<Button
         variant="danger"
         onclick={remove}>Remove from library</Button
       >{/if}

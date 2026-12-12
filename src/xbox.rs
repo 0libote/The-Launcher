@@ -1,28 +1,35 @@
-//! Xbox / Microsoft Store local import: installed launchable apps, mirroring
+//! Xbox / Microsoft Store local import: installed games, mirroring
 //! how Playnite lists `GetUWPApps` entries.
 //!
 //! The scan asks PowerShell for each package's manifest (`AppId` and display
 //! name per `Application`), because `C:\Program Files\WindowsApps` is ACL
 //! protected and Rust cannot read `AppxManifest.xml` directly. Only
-//! applications with a Start/AppsFolder entry survive (`AppListEntry="none"`
-//! is skipped, like Playnite's `AppListEntry != "none"` filter); frameworks,
-//! resource packages and Windows OS components never become games.
+//! Store-signed packages registered with GamingServices (or shipping
+//! `MicrosoftGame.config`) survive, and only applications with a
+//! Start/AppsFolder entry (`AppListEntry="none"` is skipped, like Playnite's
+//! `AppListEntry != "none"` filter); frameworks, resource packages and
+//! Windows OS components never become games. Friendly titles resolve through
+//! `Get-StartApps`.
 //!
 //! This covers Xbox PC / Game Pass titles installed on this machine (they
 //! are Appx packages too). Owned-but-not-installed Game Pass catalog titles
 //! need an authenticated Xbox API and stay future work: Playnite's own Xbox
 //! auth has repeatedly broken, so this import stays login-free on purpose.
-//! Anything launchable but not a game (Calculator, Teams, ...) imports with
-//! a correct moniker and can be hidden, exactly like Steam hidden entries.
+//! Store sidecar packages (DLC, stubs and launch trackers) and opaque GUID-name
+//! system entries are skipped; anything else launchable imports with a
+//! correct moniker and can be hidden, exactly like Steam hidden entries.
 
+use crate::game_pass::valid_product_id;
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct XboxGame {
     /// AppsFolder moniker `<PackageFamilyName>!<AppId>`.
     pub package_id: String,
+    pub product_id: Option<String>,
     pub name: String,
     pub install_location: Option<PathBuf>,
 }
@@ -49,11 +56,12 @@ struct AppxPackage {
     package_family_name: String,
     /// Manifest `Application/@Id` (the `!App` half of the AppsFolder
     /// moniker). Absent in legacy `Select-Object` JSON, which falls back to
-    /// reading the local manifest file.
+    /// the StartApps moniker or reading the local manifest file.
     #[serde(default, alias = "AppId")]
     app_id: String,
     /// Manifest `VisualElements/@DisplayName`, unless it is an unresolvable
-    /// `ms-resource:` reference (PowerShell already blanks those).
+    /// `ms-resource:` reference (PowerShell already blanks those). The scan
+    /// prefers the `Get-StartApps` friendly title when it has one.
     #[serde(default, alias = "DisplayName")]
     display_name: String,
     #[serde(default, alias = "InstallLocation")]
@@ -62,6 +70,8 @@ struct AppxPackage {
     is_framework: bool,
     #[serde(default, alias = "IsResourcePackage")]
     is_resource_package: bool,
+    #[serde(default)]
+    app_user_model_id: String,
 }
 
 /// Import installed Xbox (UWP) games. Windows-only; elsewhere this fails
@@ -79,9 +89,11 @@ pub fn import(options: ImportOptions) -> Result<ImportResult> {
 }
 
 /// Run PowerShell to list installed packages with their manifest-derived
-/// launchable applications as JSON. `powershell` 5.1 ships with Windows;
-/// `pwsh` is the fallback. `-ExecutionPolicy Bypass` keeps locked-down
-/// machine policies from failing the scan.
+/// launchable applications as JSON. Only Store-signed packages registered
+/// with GamingServices (or shipping `MicrosoftGame.config`) survive, and
+/// friendly titles resolve through `Get-StartApps`. `powershell` 5.1 ships
+/// with Windows; `pwsh` is the fallback. `-ExecutionPolicy Bypass` keeps
+/// locked-down machine policies from failing the scan.
 ///
 /// The script travels over stdin (`-Command -`), never the command line:
 /// argv quoting mangles embedded quotes, while stdin arrives byte-exact.
@@ -90,7 +102,7 @@ fn read_appx_packages() -> Result<String> {
     // WinPS 5.1 syntax only (no `?:`, no `??`). Hidden apps
     // (`AppListEntry="none"`) and unreadable manifests never leave
     // PowerShell, where the package APIs work without file access.
-    const SCAN: &str = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); $rows = @(Get-AppxPackage | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage } | ForEach-Object { $pkg = $_; try { $man = Get-AppxPackageManifest -Package $pkg.PackageFullName } catch { $man = $null }; if ($null -eq $man -or $null -eq $man.Package.Applications) { return }; foreach ($app in @($man.Package.Applications.Application)) { if ($null -eq $app) { continue }; $id = $app.GetAttribute('Id'); if ([string]::IsNullOrWhiteSpace($id)) { continue }; if ($app.OuterXml -match 'AppListEntry=\"none\"') { continue }; $disp = ''; $m = [regex]::Match($app.OuterXml, 'DisplayName=\"([^\"]*)\"'); if ($m.Success) { $disp = $m.Groups[1].Value }; if ($disp -like 'ms-resource*') { $disp = '' }; [pscustomobject]@{ Name = $pkg.Name; PackageFamilyName = $pkg.PackageFamilyName; AppId = $id; DisplayName = $disp; InstallLocation = $pkg.InstallLocation; IsFramework = [bool]$pkg.IsFramework; IsResourcePackage = [bool]$pkg.IsResourcePackage } } }); $rows | ConvertTo-Json -Depth 3 -Compress";
+    const SCAN: &str = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new(); $startNames = @{}; Get-StartApps | ForEach-Object { $startNames[$_.AppID] = $_.Name }; $gaming = Get-Item -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\GamingServices\\PackageRepository\\Package' -ErrorAction SilentlyContinue; $rows = @(Get-AppxPackage | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage -and $_.SignatureKind -eq 'Store' } | ForEach-Object { $pkg = $_; if ([string]::IsNullOrWhiteSpace($pkg.InstallLocation)) { return }; $registered = $null -ne $gaming -and $gaming.Property -contains $pkg.PackageFullName; $hasConfig = Test-Path -LiteralPath (Join-Path $pkg.InstallLocation 'MicrosoftGame.config') -PathType Leaf -ErrorAction SilentlyContinue; if (-not ($registered -or $hasConfig)) { return }; try { $man = Get-AppxPackageManifest -Package $pkg.PackageFullName } catch { $man = $null }; if ($null -eq $man -or $null -eq $man.Package.Applications) { return }; foreach ($app in @($man.Package.Applications.Application)) { if ($null -eq $app) { continue }; $id = $app.GetAttribute('Id'); if ([string]::IsNullOrWhiteSpace($id)) { continue }; if ($app.OuterXml -match 'AppListEntry=\"none\"') { continue }; $disp = ''; $m = [regex]::Match($app.OuterXml, 'DisplayName=\"([^\"]*)\"'); if ($m.Success) { $disp = $m.Groups[1].Value }; if ($disp -like 'ms-resource*') { $disp = '' }; $appKey = $pkg.PackageFamilyName + '!' + $id; $resolved = $startNames[$appKey]; if (-not [string]::IsNullOrWhiteSpace($resolved)) { $disp = $resolved }; [pscustomobject]@{ Name = $pkg.Name; PackageFamilyName = $pkg.PackageFamilyName; AppId = $id; DisplayName = $disp; InstallLocation = $pkg.InstallLocation; IsFramework = [bool]$pkg.IsFramework; IsResourcePackage = [bool]$pkg.IsResourcePackage; app_user_model_id = $appKey } } }); $rows | ConvertTo-Json -Depth 3 -Compress";
     let mut missing = 0;
     for shell in ["powershell", "pwsh"] {
         match run_scan_script(shell, SCAN) {
@@ -122,7 +134,9 @@ fn read_appx_packages() -> Result<String> {
 #[cfg(windows)]
 fn run_scan_script(shell: &str, script: &str) -> std::io::Result<std::process::Output> {
     use std::io::Write;
+    use std::os::windows::process::CommandExt;
     let mut child = std::process::Command::new(shell)
+        .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -181,40 +195,29 @@ pub fn parse_appx(text: &str) -> ImportResult {
     if trimmed.is_empty() || trimmed == "null" {
         return ImportResult::default();
     }
-    let values: Vec<serde_json::Value> = if trimmed.starts_with('[') {
-        serde_json::from_str(trimmed).unwrap_or_default()
-    } else {
-        serde_json::from_str::<serde_json::Value>(trimmed)
-            .map(|v| vec![v])
-            .unwrap_or_default()
-    };
-    // Fall back to typed parsing when the untyped route yields nothing.
-    let packages: Vec<AppxPackage> = if values.is_empty() {
-        serde_json::from_str::<Vec<AppxPackage>>(trimmed).unwrap_or_else(|_| {
-            serde_json::from_str::<AppxPackage>(trimmed)
-                .map(|p| vec![p])
-                .unwrap_or_default()
-        })
-    } else {
-        values
-            .iter()
-            .filter_map(|v| serde_json::from_value::<AppxPackage>(v.clone()).ok())
-            .collect()
+    let values = match serde_json::from_str::<serde_json::Value>(trimmed) {
+        Ok(serde_json::Value::Array(rows)) => rows,
+        Ok(row @ serde_json::Value::Object(_)) => vec![row],
+        _ => {
+            return ImportResult {
+                games: Vec::new(),
+                warnings: vec![
+                    "Xbox package list could not be understood; nothing was imported".into(),
+                ],
+            };
+        }
     };
 
     let mut warnings = Vec::new();
     let mut by_id: HashMap<String, XboxGame> = HashMap::new();
-    if packages.is_empty() && !trimmed.is_empty() {
-        warnings.push("Xbox package list could not be understood; nothing was imported".into());
-        return ImportResult {
-            games: Vec::new(),
-            warnings,
-        };
-    }
     let mut skipped_frameworks = 0;
     let mut skipped_system = 0;
     let mut skipped_broken = 0;
-    for package in packages {
+    for value in values {
+        let Ok(package) = serde_json::from_value::<AppxPackage>(value) else {
+            warnings.push("Skipping an invalid Xbox package record".into());
+            continue;
+        };
         let family = package.package_family_name.trim().to_string();
         if family.is_empty() {
             skipped_broken += 1;
@@ -233,11 +236,21 @@ pub fn parse_appx(text: &str) -> ImportResult {
             skipped_system += 1;
             continue;
         }
-        let app_id = if package.app_id.trim().is_empty() {
-            // Legacy `Select-Object` JSON without manifest data.
-            app_id_for_install(install.as_deref())
-        } else {
+        let app_id = if !package.app_id.trim().is_empty() {
             package.app_id.trim().to_string()
+        } else {
+            let moniker = package.app_user_model_id.trim();
+            if moniker.is_empty() {
+                // Legacy `Select-Object` JSON without manifest data.
+                app_id_for_install(install.as_deref())
+            } else if package_family(moniker).eq_ignore_ascii_case(&family) {
+                moniker
+                    .split_once('!')
+                    .map_or_else(|| "App".into(), |(_, id)| id.to_string())
+            } else {
+                warnings.push("Skipping an Xbox package with a mismatched application ID".into());
+                continue;
+            }
         };
         let name = if package.display_name.trim().is_empty() {
             if package.name.trim().is_empty() {
@@ -251,15 +264,15 @@ pub fn parse_appx(text: &str) -> ImportResult {
         let package_id = format!("{family}!{app_id}");
         if by_id.contains_key(&package_id.to_lowercase()) {
             continue;
-        }
-        by_id.insert(
-            package_id.to_lowercase(),
-            XboxGame {
+        };
+        by_id
+            .entry(package_id.to_ascii_lowercase())
+            .or_insert(XboxGame {
                 package_id,
+                product_id: install.as_deref().and_then(store_id_for_install),
                 name,
                 install_location: install,
-            },
-        );
+            });
     }
     if skipped_frameworks > 0 {
         warnings.push(format!(
@@ -295,6 +308,87 @@ fn under_windows_root(dir: &Path) -> bool {
         root.pop();
     }
     dir == root || dir.starts_with(&format!("{root}\\"))
+}
+
+pub fn package_family(moniker: &str) -> &str {
+    moniker.split_once('!').map_or("", |(family, _)| family)
+}
+
+fn store_id_for_install(directory: &Path) -> Option<String> {
+    let mut text = String::new();
+    std::fs::File::open(directory.join("MicrosoftGame.config"))
+        .ok()?
+        .take(64 * 1024)
+        .read_to_string(&mut text)
+        .ok()?;
+    let id = text
+        .split_once("<StoreId>")?
+        .1
+        .split_once("</StoreId>")?
+        .0
+        .trim();
+    valid_product_id(id).then(|| id.to_ascii_uppercase())
+}
+
+pub(crate) fn is_junk_package_id(package_id: &str) -> bool {
+    let family = package_id.split('!').next().unwrap_or(package_id);
+    is_junk_package_name(family.rsplit_once('_').map_or(family, |(name, _)| name))
+}
+
+fn is_junk_package_name(name: &str) -> bool {
+    let normalized = name.trim().to_ascii_lowercase();
+    // shortcut: Appx has no game category; add known game prefixes or use account title matching.
+    ["dlc", "tracker", "gamestub", "starterpack"]
+        .iter()
+        .any(|part| normalized.contains(part))
+        || (normalized.len() == 36
+            && normalized
+                .chars()
+                .all(|ch| ch.is_ascii_hexdigit() || ch == '-'))
+        || is_non_game_package_name(&normalized)
+}
+
+fn is_non_game_package_name(name: &str) -> bool {
+    const MICROSOFT_GAMES: &[&str] = &[
+        "microsoft.fortebasegame",
+        "microsoft.minecraft",
+        "microsoft.ageofempires",
+        "microsoft.flightsimulator",
+        "microsoft.stateofdecay",
+        "microsoft.halo",
+        "microsoft.gears",
+        "microsoft.seaofthieves",
+    ];
+    const NON_GAME_APPS: &[&str] = &[
+        "19453.net.rufus",
+        "40174mourinaruto.nanazip",
+        "64885blueedge.onecalendar",
+        "advancedmicrodevicesinc-rsxcm",
+        "appleinc.applemusicwin",
+        "4df9e0f8.netflix",
+        "canva.affinity",
+        "pythonsoftwarefoundation.python",
+        "signalrgb",
+        "notepadplusplus",
+        "openai.codex",
+        "raycast.raycast",
+        "microsoftteams",
+        "msteams",
+        "windbg",
+    ];
+    let microsoft_package = [
+        "microsoft.",
+        "microsoftwindows.",
+        "microsoftcorporationii.",
+        "windows.",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix));
+    (microsoft_package
+        && !MICROSOFT_GAMES
+            .iter()
+            .any(|prefix| name.starts_with(prefix)))
+        || NON_GAME_APPS.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// Best-effort Application Id from `AppxManifest.xml`. Most games use `App`;
@@ -424,6 +518,26 @@ mod tests {
         );
         assert_eq!(parsed.games.len(), 2);
         assert_eq!(parsed.games[0].name, "Alpha");
+    }
+
+    #[test]
+    fn reads_valid_store_id_from_the_installed_game_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("MicrosoftGame.config");
+        let input = serde_json::json!({
+            "Name": "Title",
+            "PackageFamilyName": "Family_PC",
+            "InstallLocation": dir.path(),
+            "app_user_model_id": "Family_PC!Game",
+        })
+        .to_string();
+        std::fs::write(&config, "<Game><StoreId> 9p8lr42ptrgj </StoreId></Game>").unwrap();
+        assert_eq!(
+            parse_appx(&input).games[0].product_id.as_deref(),
+            Some("9P8LR42PTRGJ")
+        );
+        std::fs::write(&config, "<Game><StoreId>bad/id</StoreId></Game>").unwrap();
+        assert_eq!(parse_appx(&input).games[0].product_id, None);
     }
 
     #[test]

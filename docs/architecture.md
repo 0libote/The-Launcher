@@ -13,22 +13,26 @@ The earlier fully-Rust/no-webview constraint has been superseded by the product 
 - `frontend/lib/model.ts`: typed frontend data and pure browsing operations.
 - `frontend/lib/utils.ts`: `cn()` class merging (Tailwind-aware) for component variants.
 - `frontend/lib/api.ts`: the single desktop transport boundary. Components do not import Tauri APIs. A later server transport can reuse the screens without giving browsers local process access.
-- `frontend/lib/artwork.ts`: lazy thumbnail requests, four in-flight requests, 64-entry LRU cache.
+- `frontend/lib/artwork.ts`: lazy thumbnail requests, eight in-flight requests, 256-entry LRU cache.
 - `src/main.rs`: existing data location, single-instance lock, fail-safe startup, Tauri command registration.
 - `src/desktop.rs`: validated application services and Tauri commands. Pure services compile/test without GUI libraries; native commands are behind the `desktop` feature.
-- `src/library.rs`, `launch.rs`, `steam.rs`, `epic.rs`, `xbox.rs`, `metadata.rs`, `workspace.rs`: retained native domains and their fixture tests.
+- `src/library.rs`, `launch.rs`, `steam.rs`, `epic.rs`, `xbox.rs`, `game_pass.rs`, `metadata.rs`, `workspace.rs`: retained native domains and their fixture tests.
 
 The default Cargo feature set tests the Rust core without GTK/WebKit. `bun run dev` and `bun run build` enable the desktop feature through the Tauri configuration. No local HTTP server is required in the installed app. Docker hosting and synchronization are future work, not an embedded desktop web server.
 
 ## Data and launching
 
-The data directory remains `ProjectDirs::from("", "", "TheLauncher")`. Existing schema-1 JSON libraries and workspace/provider files remain readable. The frontend identifies entries by launch-target identity, never sorted vector indices. This is a migration bridge; ownership/catalogue IDs should replace launch-derived identity when non-launchable physical collections are introduced.
+The data directory remains `ProjectDirs::from("", "", "TheLauncher")`. Existing schema-1 JSON libraries and workspace/provider files remain readable. The frontend identifies entries by launch-target identity, never sorted vector indices. Physical copies use a stable catalogue ID. Store copies keep their provider handles. The browsing layer groups matching titles after filtering, without changing saved games.
+
+`frontend/lib/browsing.ts` groups case-insensitive, trimmed title matches across Steam, Epic and Xbox. Multiple matches from the same store or conflicting Steam IDs keep the entries separate. An explicit selection takes precedence over the default installed copy. Favorites, history, hiding, artwork and removal apply to the selected copy. Platform filters let users manage individual providers.
+
+Browsing preferences live in webview local storage and in tab-scoped session storage for the demo. Restoring a long list renders the saved slice before applying its scroll offset. Window dimensions are bounded by the current screen and app minimum. Backups omit device-specific browsing and window state.
 
 Edits validate and save an atomic replacement before publishing state. A lifetime OS file lock prevents competing app instances. Invalid/newer libraries stop startup instead of resetting the collection. Launching uses typed targets and argument vectors, without shell interpolation or elevation. Success means dispatch accepted, not proof a game started; closing the app leaves games running.
 
-Imports merge by store identity and preserve custom titles, favorites, hidden flags and artwork. Network/scanning/image work runs off the UI thread. Metadata uses request-time baselines to preserve edits made during fetches. Account and artwork API keys are session inputs, never persisted.
+Imports merge by store identity and preserve custom titles, favorites, hidden flags and artwork. Network/scanning/image work runs off the UI thread. Metadata uses request-time baselines to preserve edits made during fetches. Account and artwork API keys are session inputs, never persisted. Epic reads local client metadata. Xbox purchase sync uses an in-memory device-code session and saves only imported game data. Game Pass uses cached public plan catalogs. The Windows interface opens the saved library before background store refreshes.
 
-Artwork is read through bounded Rust decoding and returned as PNG thumbnails, not unrestricted filesystem URLs. Missing artwork has deterministic generated covers. Only nearby covers are requested; list/grid/shelf screens progressively render entries. Browsing, filtering, and selection stay local and usable offline.
+Artwork is read through bounded Rust decoding and returned as JPEG or PNG thumbnails, not unrestricted filesystem URLs. Missing artwork has deterministic generated covers. Only nearby covers are requested; list/grid/shelf screens progressively render entries. Browsing, filtering, and selection stay local and usable offline.
 
 ## Desktop versus browser
 

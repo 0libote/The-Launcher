@@ -53,7 +53,7 @@ For production measurements, first run `bun run build:web`, then `bunx vite prev
 1. Back up existing data. Start the rewrite with a schema-1 library and workspace; confirm names, favorites, hidden flags, artwork and layouts survive. Confirm corrupt/future libraries show an error without resetting files. Try a second instance.
 2. Check empty state, search, all views, installed/source/favorite filters, tags, long titles, and 100%/150%/200% DPI. Resize/move/maximize/Snap across monitors. Check dialog clipping at the minimum window size.
 3. Add a trusted `.exe` in a Unicode path containing spaces. Validate separate arguments and working directory, edit/save/restart, and reject duplicates. Move the executable and confirm launch fails without removing it.
-4. Import real Steam (multiple drives, offline drive, account-owned games), Epic manifests, and Xbox packages. Check warnings, case variants, preservation, and real client dispatch. Known-uninstalled Steam entries install without getting a played timestamp.
+4. With physical Windows store clients, check startup and focus refresh with Epic installs, a cached uninstalled Epic game, and Xbox installs on multiple drives. Check that Windows utilities do not appear as new Xbox entries. Compare PC Game Pass to the regional Xbox catalog. Open the Epic and Xbox install dialogs, finish an install there, return to The Launcher, and confirm the matching entry changes to Play with its previous settings and play history. Repeat with Steam’s manual import and install flow. Try launching offline with a saved catalog.
 5. Match a non-Steam title, fetch information, choose local/provider artwork, inspect sources/background/logo, replace explicitly, stop a queue, and simulate offline/rate limits. Check that edits during requests survive.
 6. Preview/save/cancel skins and named layouts, including hidden navigation and right details. Check keyboard focus, Escape, slash/Ctrl+K, Tab, arrow rows, and controller reconnect/confirm/back. Test with a real screen reader.
 7. Export/restore a backup. Try damaged and future versions, write failures, and an export destination matching the live library. Keep a separate copy: backups contain references, not game/artwork binaries. Restore stages files and attempts rollback on IO failure; it is not a power-loss-proof multi-file transaction.
@@ -62,3 +62,10 @@ For production measurements, first run `bun run build:web`, then `bunx vite prev
 ## Commit identity
 
 Always commit as `0libote <79215282+0libote@users.noreply.github.com>`. Check both Git config fields before the first commit in a fresh environment and stop if either differs. Never commit as T3 Code or `t3@t3code.local`.
+
+### Library regression checks on Windows
+
+- Resize, maximize and reopen the launcher. Restore the normal window on a smaller display. Check a sorted collection scrolled beyond the first 80 cards.
+- Check a shared title on two stores. Switch copies and confirm that Play or Install goes to the chosen store. Finish an installation, refresh and verify the counts.
+- Add two physical copies of one title. Rename one, export and restore, then verify their individual formats and the absence of a launch action.
+- Fill missing covers with a mix of manually selected, hidden and unmatched entries. Confirm cleanup preserves referenced images, including hidden games and logos. Use a disposable library for cleanup tests.
