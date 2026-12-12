@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack, onDestroy } from 'svelte';
+  import { windowsDesktop } from '../lib/api';
   import Modal from './Modal.svelte';
   import Button from './ui/button.svelte';
   import type { Workspace, Settings, Skin } from '../lib/model';
@@ -229,6 +230,16 @@
         >{/each}
     </div>
   {:else if tab === 'Metadata'}
+    {#if windowsDesktop}
+      <label class="check-label"
+        ><input type="checkbox" bind:checked={prefs.track_external} />Track
+        games started outside The Launcher</label
+      >
+      <p class="field-hint">
+        While open, match running applications to game paths on this PC. Only
+        matching sessions are saved. Refresh libraries after moving games.
+      </p>
+    {/if}
     <p class="muted">
       Steam supplies public game information. Account imports and metadata are
       separate.

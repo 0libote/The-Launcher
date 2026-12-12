@@ -729,19 +729,26 @@ fn apply_steam_activity(
     activity: &std::collections::HashMap<u32, steam::Activity>,
 ) {
     for game in &mut library.games {
-        let Target::Steam { app_id } = game.target else {
-            continue;
-        };
-        let Some(stats) = activity.get(&app_id) else {
-            continue;
-        };
-        if let Some(minutes) = stats.minutes {
-            game.metadata.playtime_seconds = Some(u64::from(minutes) * 60);
-        }
-        game.last_launched = game
-            .last_launched
-            .max(stats.last_played.filter(|&t| t > 0).map(u64::from));
+        apply_steam_game_activity(game, activity);
     }
+}
+
+fn apply_steam_game_activity(
+    game: &mut Game,
+    activity: &std::collections::HashMap<u32, steam::Activity>,
+) {
+    let Target::Steam { app_id } = game.target else {
+        return;
+    };
+    let Some(stats) = activity.get(&app_id) else {
+        return;
+    };
+    if let Some(minutes) = stats.minutes {
+        game.metadata.playtime_seconds = Some(u64::from(minutes) * 60);
+    }
+    game.last_launched = game
+        .last_launched
+        .max(stats.last_played.filter(|&t| t > 0).map(u64::from));
 }
 
 /// Fold a Steam scan into the library. A clean scan refreshes installed
@@ -760,6 +767,10 @@ pub fn merge_steam_import(library: &mut Library, imported: &steam::ImportResult)
         let handle = steam_handle(game.app_id);
         if let Some(existing) = library.games.iter_mut().find(|g| g.handle() == handle) {
             if game.installed || imported.warnings.is_empty() {
+                existing
+                    .metadata
+                    .install_root
+                    .clone_from(&game.install_location);
                 existing.installed = Some(game.installed);
             }
             if existing.cover.is_none() {
@@ -768,7 +779,10 @@ pub fn merge_steam_import(library: &mut Library, imported: &steam::ImportResult)
             continue;
         }
         library.add(Game {
-            metadata: Default::default(),
+            metadata: metadata::GameMetadata {
+                install_root: game.install_location.clone(),
+                ..Default::default()
+            },
             name: game.name.clone(),
             target: Target::Steam {
                 app_id: game.app_id,
@@ -802,6 +816,10 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
         let handle = format!("epic:{}", game.app_name.to_ascii_lowercase());
         if let Some(existing) = library.games.iter_mut().find(|g| g.handle() == handle) {
             if installed || imported.warnings.is_empty() {
+                existing
+                    .metadata
+                    .install_root
+                    .clone_from(&game.install_location);
                 existing.installed = Some(installed);
             }
             if let Target::Epic {
@@ -818,7 +836,10 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
             continue;
         }
         library.add(Game {
-            metadata: Default::default(),
+            metadata: metadata::GameMetadata {
+                install_root: game.install_location.clone(),
+                ..Default::default()
+            },
             name: game.display_name.clone(),
             target: Target::Epic {
                 app_name: game.app_name.clone(),
@@ -905,11 +926,18 @@ pub fn merge_xbox_import(library: &mut Library, imported: &xbox::ImportResult) -
                 }
                 _ => {}
             }
+            existing
+                .metadata
+                .install_root
+                .clone_from(&game.install_location);
             existing.installed = Some(true);
             continue;
         }
         library.add(Game {
-            metadata: Default::default(),
+            metadata: metadata::GameMetadata {
+                install_root: game.install_location.clone(),
+                ..Default::default()
+            },
             name: game.name.clone(),
             target: Target::Xbox {
                 package_id: game.package_id.clone(),
@@ -1547,6 +1575,7 @@ mod tests {
         let warned = steam::ImportResult {
             activity: Default::default(),
             games: vec![steam::SteamGame {
+                install_location: None,
                 app_id: 1,
                 name: "Upstream Name".into(),
                 installed: false,
@@ -1567,12 +1596,14 @@ mod tests {
             activity: Default::default(),
             games: vec![
                 steam::SteamGame {
+                    install_location: None,
                     app_id: 1,
                     name: "Upstream Name".into(),
                     installed: true,
                     cover: Some(cover.clone()),
                 },
                 steam::SteamGame {
+                    install_location: None,
                     app_id: 2,
                     name: "New".into(),
                     installed: false,
@@ -2201,6 +2232,7 @@ mod bridge {
     pub struct AppState {
         pub paths: AppPaths,
         inner: Mutex<StateInner>,
+        launch_gate: tauri::async_runtime::Mutex<()>,
         write_gate: tauri::async_runtime::Mutex<()>,
         // A download can be on disk before its library reference is committed.
         artwork_gate: tauri::async_runtime::RwLock<()>,
@@ -2221,6 +2253,12 @@ mod bridge {
             && let Some(activity) = steam::local_activity(&root)
         {
             apply_steam_activity(&mut library, &activity);
+        }
+        // A prior run cannot own a live child handle. Ignore stale PID tokens.
+        for game in &mut library.games {
+            for session in &mut game.metadata.activity.sessions {
+                session.token = None;
+            }
         }
         let mut startup_warnings = Vec::new();
         let workspace = match Workspace::load(&paths.workspace) {
@@ -2243,6 +2281,7 @@ mod bridge {
         };
         Ok(AppState {
             paths,
+            launch_gate: tauri::async_runtime::Mutex::new(()),
             write_gate: tauri::async_runtime::Mutex::new(()),
             artwork_gate: tauri::async_runtime::RwLock::new(()),
             thumb_cache: Mutex::new(ThumbCache::new(256)),
@@ -2580,8 +2619,55 @@ mod bridge {
 
     // --- Launch ---
 
+    /// Refresh counters only. Opening a Steam client must not trigger a library import.
+    #[tauri::command]
+    pub async fn steam_activity_refresh(state: State<'_, AppState>) -> Result<bool, String> {
+        let activity = tauri::async_runtime::spawn_blocking(|| {
+            steam::installation_path()
+                .ok()
+                .and_then(|root| steam::local_activity(&root))
+        })
+        .await
+        .map_err(fail)?;
+        let Some(activity) = activity else {
+            return Ok(false);
+        };
+        let _write = state.write_gate.lock().await;
+        let mut inner = state
+            .inner
+            .lock()
+            .map_err(|_| "Application state is unavailable".to_string())?;
+        // As on startup, Steam is the source of truth. Update in memory and
+        // include the counters in the next normal library save or backup.
+        let mut changed = false;
+        for game in &mut inner.library.games {
+            let previous = (game.metadata.playtime_seconds, game.last_launched);
+            apply_steam_game_activity(game, &activity);
+            changed |= previous != (game.metadata.playtime_seconds, game.last_launched);
+        }
+        Ok(changed)
+    }
+
+    #[tauri::command]
+    pub async fn game_activity(
+        state: State<'_, AppState>,
+        handle: String,
+        progress: crate::activity::Progress,
+        minutes: Option<u32>,
+    ) -> Result<(), String> {
+        persist_library(&state, move |library| {
+            let index = library
+                .index_of(&handle)
+                .context("Game no longer in the library")?;
+            crate::activity::update(&mut library.games[index], progress, minutes, settled_now())
+        })
+        .await
+        .map(|_| ())
+    }
+
     #[tauri::command]
     pub async fn game_launch(
+        app: tauri::AppHandle,
         state: State<'_, AppState>,
         handle: String,
     ) -> Result<LaunchReport, String> {
@@ -2597,26 +2683,21 @@ mod bridge {
                 .context("That game is no longer in the library")
                 .map_err(fail)?
         };
+        let _launch = state.launch_gate.lock().await;
         let installation = launch::is_install(&game);
-        let dispatched = tauri::async_runtime::spawn_blocking(move || -> Result<String> {
+        let (dispatched, child) = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
             let plan = launch::plan(&game)?;
             let label = match &plan {
                 LaunchPlan::Executable { path, .. } => path.to_string_lossy().into_owned(),
-                LaunchPlan::Steam(uri) | LaunchPlan::Epic(uri) | LaunchPlan::XboxStore(uri) => {
-                    uri.clone()
-                }
+                LaunchPlan::Battlenet(uri)
+                | LaunchPlan::Ubisoft(uri)
+                | LaunchPlan::Steam(uri)
+                | LaunchPlan::Epic(uri)
+                | LaunchPlan::XboxStore(uri) => uri.clone(),
                 LaunchPlan::Xbox(moniker) => moniker.clone(),
                 LaunchPlan::GamePass(uri) => uri.clone(),
             };
-            // Reap executable children on a detached thread so the launcher
-            // never collects zombies and never waits on games.
-            // Protocol-handler launches need no reaping.
-            if let Some(mut child) = launch::launch(&game)? {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-            }
-            Ok(label)
+            Ok((label, launch::launch(&game)?))
         })
         .await
         .map_err(|error| format!("Background task failed: {error}"))?
@@ -2628,22 +2709,116 @@ mod bridge {
             });
         }
         let now = settled_now();
+        let running = child.map(|child| {
+            crate::activity::time_process(child, move |session, result| {
+                use tauri::{Emitter, Manager};
+                let result = tauri::async_runtime::block_on(async {
+                    let seconds = result.map_err(fail)?;
+                    let state = app.state::<AppState>();
+                    let _launch = state.launch_gate.lock().await;
+                    persist_library(&state, move |library| {
+                        // A rename or path edit can change the handle during play.
+                        for game in &mut library.games {
+                            if game.metadata.activity.finish(&session, seconds) {
+                                break;
+                            }
+                        }
+                        Ok(())
+                    })
+                    .await
+                });
+                let _ = app.emit("activity-updated", result.err());
+            })
+        });
+        let launch_token = running.as_ref().map(|(token, _)| token.clone());
         persist_library(&state, move |library| {
-            let Some(index) = library.index_of(&handle) else {
-                bail!("That game is no longer in the library");
-            };
-            library.games[index].last_launched = Some(now);
+            let index = library
+                .index_of(&handle)
+                .context("That game is no longer in the library")?;
+            crate::activity::launched(&mut library.games[index], now, launch_token);
             Ok(())
         })
         .await
-        .map_err(|error| format!("Game started, but the timestamp did not save: {error}"))?;
+        .map_err(|error| format!("Game started, but the activity did not save: {error}"))?;
+        if let Some((_, tx)) = running {
+            let _ = tx.send(());
+        }
         Ok(LaunchReport {
             launched: true,
             dispatched,
         })
     }
 
+    #[cfg(windows)]
+    pub fn start_monitor(app: tauri::AppHandle) {
+        use std::time::{Duration, Instant};
+        use tauri::{Emitter, Manager};
+        std::thread::spawn(move || {
+            let mut monitor = crate::monitor::Monitor::default();
+            let mut last = Instant::now();
+            loop {
+                std::thread::sleep(Duration::from_secs(5));
+                let state = app.state::<AppState>();
+                let enabled = state
+                    .inner
+                    .lock()
+                    .is_ok_and(|i| i.settings.track_external && !i.library.games.is_empty());
+                let _launch = tauri::async_runtime::block_on(state.launch_gate.lock());
+                let found = if enabled {
+                    let Some(images) = crate::monitor::images() else {
+                        continue;
+                    };
+                    let Ok(inner) = state.inner.lock() else { break };
+                    crate::monitor::matches(&inner.library, &images)
+                } else {
+                    Default::default()
+                };
+                let mut next = monitor.clone();
+                let changes = next.sample(found, settled_now(), last.elapsed().as_secs());
+                if !changes.is_empty() {
+                    let result =
+                        tauri::async_runtime::block_on(persist_library(&state, move |library| {
+                            for change in changes {
+                                change.apply(library)
+                            }
+                            Ok(())
+                        }));
+                    let failed = result.is_err();
+                    let _ = app.emit("activity-updated", result.err());
+                    if failed {
+                        continue;
+                    }
+                }
+                monitor = next;
+                last = Instant::now();
+            }
+        });
+    }
+
     // --- Store imports (blocking scans off the async runtime) ---
+
+    #[tauri::command]
+    pub async fn import_installed_store(
+        state: State<'_, AppState>,
+        store: crate::installed_stores::Store,
+    ) -> Result<ImportReport, String> {
+        let scan =
+            tauri::async_runtime::spawn_blocking(move || crate::installed_stores::discover(store))
+                .await
+                .map_err(fail)?
+                .map_err(fail)?;
+        let (library, (added, warnings)) = persist_library_result(&state, move |library| {
+            let added = scan.merge(library, store)?;
+            Ok((added, scan.warnings))
+        })
+        .await?;
+        Ok(ImportReport {
+            added,
+            warnings,
+            total: library.games.len(),
+            ownership_updated_ms: None,
+        })
+    }
 
     #[tauri::command]
     pub async fn import_steam(

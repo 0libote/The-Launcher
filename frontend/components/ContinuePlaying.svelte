@@ -1,5 +1,11 @@
 <script lang="ts">
-  import { identity, lastPlayed, playtime, type Game } from '../lib/model';
+  import {
+    trackedPlaytime,
+    identity,
+    lastPlayed,
+    playtime,
+    type Game,
+  } from '../lib/model';
   import { copyPlatform } from '../lib/browsing';
   import ArtworkImage from './ArtworkImage.svelte';
   import Cover from './Cover.svelte';
@@ -55,8 +61,8 @@
           <p>
             Last played {lastPlayed(
               game.last_launched,
-            )}{#if game.metadata.playtime_seconds}
-              · {playtime(game.metadata.playtime_seconds)} total{/if}
+            )}{#if trackedPlaytime(game)}
+              · {playtime(trackedPlaytime(game))} total{/if}
           </p>
           <div class="feature-actions">
             <Button
@@ -82,7 +88,9 @@
               title={`Feature ${item.name} via ${copyPlatform(item)}`}
               onclick={() => (choice = identity(item))}
             >
-              <span class="thumb"><Cover game={item} compact /></span>
+              <span class="sr-only">Feature </span><span class="thumb"
+                ><Cover game={item} compact /></span
+              >
               <span class="recent-name"
                 ><strong>{item.name}</strong><small
                   >{copyPlatform(item)} · {lastPlayed(

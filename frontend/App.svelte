@@ -22,6 +22,7 @@
   import Titlebar from './components/Titlebar.svelte';
   import {
     restoreWindowSize,
+    onActivity,
     command,
     demo,
     desktop,
@@ -39,6 +40,10 @@
   import { warmThumbnails } from './lib/artwork';
   import {
     defaultWorkspace,
+    progressLabels,
+    trackedPlaytime,
+    type Progress,
+    type Activity,
     defaultSettings,
     canFetchMetadata,
     coverFillQueue,
@@ -90,7 +95,8 @@
     { name: 'Recently played', icon: 'clock' },
   ];
   const stores: Collection[] = ['PC', 'Steam', 'Epic', 'Xbox', 'Physical'];
-  if (windowsDesktop) stores.push('Game Pass');
+  if (windowsDesktop)
+    stores.push('EA', 'Battle.net', 'GOG', 'Ubisoft Connect', 'Game Pass');
   const browsingStorage = demo ? sessionStorage : localStorage;
   const available: Collection[] = [
     ...collections.map((item) => item.name),
@@ -201,9 +207,22 @@
       modal = action;
     }
   }
-  const syncStores = ['Steam', 'Epic', 'Xbox', 'Game Pass'] as const;
+  const syncStores = [
+    'Steam',
+    'Epic',
+    'Xbox',
+    'EA',
+    'Battle.net',
+    'GOG',
+    'Ubisoft Connect',
+    'Game Pass',
+  ] as const;
   type Store = (typeof syncStores)[number];
   const syncDescriptions: Record<Store, string> = {
+    EA: 'EA games with registered executables',
+    'Battle.net': 'Supported Blizzard games installed through Battle.net',
+    GOG: 'Registered GOG games with a local executable',
+    'Ubisoft Connect': 'Registered Ubisoft Connect installations',
     Steam: 'Installed games in auto-detected Steam folders',
     Epic: 'Local installs and the Epic library cache',
     Xbox: 'Windows installs and cached purchases',
@@ -212,19 +231,31 @@
 
   const activeStore = $derived(
     windowsDesktop &&
-      (collection === 'Epic' ||
+      (collection === 'EA' ||
+        collection === 'Battle.net' ||
+        collection === 'GOG' ||
+        collection === 'Ubisoft Connect' ||
+        collection === 'Epic' ||
         collection === 'Xbox' ||
         collection === 'Game Pass')
       ? collection
       : null,
   );
   let storeScanning = $state<Record<Store, boolean>>({
+    EA: false,
+    'Battle.net': false,
+    GOG: false,
+    'Ubisoft Connect': false,
     Steam: false,
     Epic: false,
     Xbox: false,
     'Game Pass': false,
   });
   let storeMessage = $state<Record<Store, string>>({
+    EA: '',
+    'Battle.net': '',
+    GOG: '',
+    'Ubisoft Connect': '',
     Steam: '',
     Epic: '',
     Xbox: '',
@@ -476,7 +507,10 @@
   }
   let xboxProductsChecked = false;
   const attemptedMetadata = new Set<string>();
-  function fillStoreGames(store: 'Epic' | 'Xbox', force: boolean) {
+  function fillStoreGames(
+    store: Exclude<Store, 'Steam' | 'Game Pass'>,
+    force: boolean,
+  ) {
     if (!settings.automatic || !settings.download_text) return;
     const games = library.games.filter((game) => {
       if (
@@ -627,6 +661,14 @@
   let lastFocusedScan = 0;
   function scanOnFocus() {
     if (loading || fatal || Date.now() - lastFocusedScan < 5000) return;
+    if (
+      lastFocusedScan &&
+      library.games.some((game) => game.target.kind === 'steam')
+    ) {
+      void command<boolean>('steam_activity_refresh')
+        .then((changed) => (changed ? reloadLibrary() : undefined))
+        .catch((e) => (error = String(e)));
+    }
     lastFocusedScan = Date.now();
     void refreshStore('Epic');
     void refreshStore('Xbox');
@@ -696,6 +738,42 @@
       });
       await reload();
     }
+  }
+  async function saveActivity(
+    game: Game,
+    progress: Progress,
+    minutes: number | null,
+  ) {
+    if (demo) {
+      const now = Math.floor(Date.now() / 1000);
+      const previous = game.metadata.activity;
+      const activity: Activity = {
+        progress,
+        launches: previous?.launches ?? 0,
+        tracked_seconds: (previous?.tracked_seconds ?? 0) + (minutes ?? 0) * 60,
+        sessions: [...(previous?.sessions ?? [])],
+      };
+      if (minutes) {
+        activity.sessions.unshift({
+          started_at: now - minutes * 60,
+          seconds: minutes * 60,
+          origin: 'manual',
+        });
+        activity.sessions = activity.sessions.slice(0, 30);
+      }
+      await updateGame(game, {
+        metadata: { ...game.metadata, activity },
+        last_launched: minutes ? now : game.last_launched,
+      });
+    } else {
+      await command('game_activity', {
+        target: $state.snapshot(game.target),
+        progress,
+        minutes,
+      });
+      await reloadLibrary();
+    }
+    if (!visibleSelected) detailsOpen = false;
   }
   function rememberCopies(game: Game, enabled: boolean) {
     const group = new Set(copies.get(game)?.map(identity));
@@ -884,6 +962,15 @@
         apiKey: apiKey || null,
       });
       warnings = result.warnings;
+      if (
+        (store === 'EA' ||
+          store === 'Battle.net' ||
+          store === 'GOG' ||
+          store === 'Ubisoft Connect') &&
+        modal === 'import' &&
+        generation === modalGeneration
+      )
+        chooseCollection(store);
       apiKey = '';
       await reload();
       if (modal === 'import' && generation === modalGeneration) modal = null;
@@ -1387,7 +1474,12 @@
     window.addEventListener('gamepadconnected', connect);
     if (windowsDesktop) window.addEventListener('focus', scanOnFocus);
     connect();
+    const stopActivity = onActivity((failure) => {
+      if (failure) error = 'Could not record session: ' + failure;
+      else void reloadLibrary().catch((e) => (error = String(e)));
+    });
     return () => {
+      stopActivity();
       clearTimeout(scrollTimer);
       window.removeEventListener('scroll', saveScroll);
       window.removeEventListener('pagehide', rememberBrowsing);
@@ -1603,7 +1695,7 @@
                 ? 'Refreshing…'
                 : 'Refresh library'}</Button
             >
-            {#if store !== 'Game Pass'}
+            {#if store === 'Xbox' || store === 'Epic'}
               <Button
                 variant="secondary"
                 onclick={() =>
@@ -1847,10 +1939,16 @@
                                 : source(game)}{view === 'list'
                           ? ` / ${game.metadata.genres[0] || 'Game'}`
                           : ''}</span
-                      >{#if view !== 'list' && sort === 'playtime' && game.metadata.playtime_seconds != null}<span
+                      >{#if view !== 'list' && sort === 'playtime' && trackedPlaytime(game) != null}<span
                           class="game-meta"
-                          >{playtime(game.metadata.playtime_seconds)} played</span
-                        >{:else if view !== 'list' && game.metadata.genres[0]}<span
+                          >{playtime(trackedPlaytime(game))} played</span
+                        >{:else if game.metadata.activity && game.metadata.activity.progress !== 'unsorted'}
+                        <span class="game-meta game-progress" aria-hidden="true"
+                          >{progressLabels[
+                            game.metadata.activity.progress
+                          ]}</span
+                        >
+                      {:else if view !== 'list' && game.metadata.genres[0]}<span
                           class="game-meta"
                           aria-hidden="true">{game.metadata.genres[0]}</span
                         >{/if}
@@ -1859,7 +1957,7 @@
                         class="list-last-played"
                         aria-hidden="true"
                         >{sort === 'playtime'
-                          ? playtime(game.metadata.playtime_seconds)
+                          ? playtime(trackedPlaytime(game))
                           : lastPlayed(game.last_launched)}</span
                       >{/if}<span
                       aria-hidden="true"
@@ -2029,6 +2127,7 @@
     {game}
     cover={coverUrl(game)}
     close={() => (detailsOpen = false)}
+    saveActivity={(progress, minutes) => saveActivity(game, progress, minutes)}
     play={() => play(game)}
     favorite={() => task(() => updateGame(game, { favorite: !game.favorite }))}
     edit={() => (modal = 'edit')}
@@ -2227,7 +2326,10 @@
           bind:value={importSource}
           onchange={() => (importRoot = '')}
           ><option>Steam</option><option>Epic</option><option>Xbox</option
-          >{#if windowsDesktop}<option>Game Pass</option>{/if}</select
+          >{#if windowsDesktop}<option>EA</option><option>Battle.net</option
+            ><option>GOG</option><option>Ubisoft Connect</option><option
+              >Game Pass</option
+            >{/if}</select
         ></label
       >
       {#if importSource === 'Game Pass'}<label
@@ -2244,7 +2346,12 @@
         <p class="field-hint">
           Future Game Pass refreshes use this market. Xbox checks your plan and
           availability when you open a title.
-        </p>{:else if importSource !== 'Xbox'}<label
+        </p>{:else if importSource === 'EA' || importSource === 'Battle.net' || importSource === 'GOG' || importSource === 'Ubisoft Connect'}
+        <p class="field-hint">
+          Scans registered Windows installations. Games you own but have not
+          installed are not imported.
+        </p>
+      {:else if importSource !== 'Xbox'}<label
           >{importSource === 'Epic' ? 'Manifest folder' : 'Library folder'}
           <div class="input-action">
             <input

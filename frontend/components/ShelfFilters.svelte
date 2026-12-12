@@ -1,6 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { filterGames, source, type Game } from '../lib/model';
+  import { progressLabels, filterGames, source, type Game } from '../lib/model';
   import { groupCopies, representatives } from '../lib/browsing';
   import { emptyRules, shelfGames, type Shelf } from '../lib/shelves';
   import Modal from './Modal.svelte';
@@ -25,6 +25,7 @@
     close: () => void;
   } = $props();
   let draft = $state<Shelf>(untrack(() => $state.snapshot(current)));
+  draft.rules.progress ??= '';
   let error = $state('');
   let confirmDelete = $state(false);
   const pool = $derived(filterGames(games, draft.collection, '', 'added'));
@@ -156,6 +157,14 @@
         >
       {/if}
     </div>
+    <label
+      >Game progress<select bind:value={draft.rules.progress}>
+        <option value="">Any progress</option>
+        {#each Object.entries(progressLabels) as [key, label]}<option
+            value={key}>{label}</option
+          >{/each}
+      </select></label
+    >
     {#if draft.collection !== 'Favorites'}<label class="check-label"
         ><input type="checkbox" bind:checked={draft.rules.favorite} />Favorites
         only</label

@@ -1,5 +1,8 @@
 import {
   filterGames,
+  progressLabels,
+  trackedPlaytime,
+  type Progress,
   gamePassPlans,
   source,
   type Collection,
@@ -10,6 +13,7 @@ import {
 } from './model';
 
 export interface Rules {
+  progress?: Progress | '';
   platforms: string[];
   genre: string;
   tag: string;
@@ -18,6 +22,7 @@ export interface Rules {
   uninstalled: boolean;
 }
 export const emptyRules = (): Rules => ({
+  progress: '',
   platforms: [],
   genre: '',
   tag: '',
@@ -38,6 +43,7 @@ export interface Shelf {
 
 export function labels(r: Rules) {
   return [
+    r.progress ? progressLabels[r.progress] : '',
     r.platforms.join(' / '),
     r.genre,
     r.tag,
@@ -52,8 +58,10 @@ export function labels(r: Rules) {
 }
 
 export function matchesRules(game: Game, r: Rules) {
-  const played = Boolean(game.last_launched || game.metadata.playtime_seconds);
+  const played = Boolean(game.last_launched || trackedPlaytime(game));
   return (
+    (!r.progress ||
+      (game.metadata.activity?.progress ?? 'unsorted') === r.progress) &&
     (!r.platforms.length || r.platforms.includes(source(game))) &&
     (!r.genre || game.metadata.genres.includes(r.genre)) &&
     (!r.tag || game.metadata.tags.includes(r.tag)) &&
@@ -97,6 +105,7 @@ export function readShelves(
         ['all', 'pc', 'owned', 'console', 'installed'].includes(s.xboxFilter) &&
         (s.gamePassPlan === 'all' ||
           Object.hasOwn(gamePassPlans, s.gamePassPlan)) &&
+        (!r.progress || Object.hasOwn(progressLabels, r.progress)) &&
         typeof r.genre === 'string' &&
         typeof r.tag === 'string' &&
         Array.isArray(r.platforms) &&

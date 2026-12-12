@@ -44,6 +44,11 @@ fn run() -> Result<()> {
     }
     tauri::Builder::default()
         .manage(state)
+        .setup(|_app| {
+            #[cfg(windows)]
+            the_launcher::desktop::start_monitor(_app.handle().clone());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             the_launcher::desktop::library_load,
             the_launcher::desktop::library_save_game,
@@ -56,6 +61,9 @@ fn run() -> Result<()> {
             the_launcher::desktop::artwork_thumbnail,
             the_launcher::desktop::artwork_preview,
             the_launcher::desktop::game_launch,
+            the_launcher::desktop::game_activity,
+            the_launcher::desktop::steam_activity_refresh,
+            the_launcher::desktop::import_installed_store,
             the_launcher::desktop::import_steam,
             the_launcher::desktop::import_epic,
             the_launcher::desktop::import_xbox,

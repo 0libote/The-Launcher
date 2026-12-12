@@ -1,7 +1,10 @@
 <script lang="ts">
-  import type { Game } from '../lib/model';
+  import ActivityPanel from './ActivityPanel.svelte';
+  import type { Game, Progress } from '../lib/model';
   import {
     gameAction,
+    identity,
+    trackedPlaytime,
     gamePassPlans,
     isLaunchable,
     lastPlayed,
@@ -15,6 +18,7 @@
   import Icon from './Icon.svelte';
   let {
     children,
+    saveActivity,
     game,
     cover,
     close,
@@ -29,6 +33,7 @@
     openLink,
   }: {
     children: import('svelte').Snippet;
+    saveActivity: (progress: Progress, minutes: number | null) => Promise<void>;
     game: Game;
     cover: string | null;
     close: () => void;
@@ -119,6 +124,7 @@
     </p>{/if}
   <div class="detail-columns">
     <div class="detail-main">
+      {#key identity(game)}<ActivityPanel {game} save={saveActivity} />{/key}
       <h3 class="detail-section">About</h3>
       {#if game.metadata.description}<p class="description">
           {game.metadata.description}
@@ -145,7 +151,7 @@
         {#if game.target.kind !== 'physical'}
           <div>
             <dt>Playtime</dt>
-            <dd>{playtime(game.metadata.playtime_seconds)}</dd>
+            <dd>{playtime(trackedPlaytime(game))}</dd>
           </div>
         {/if}
         {#if game.metadata.achievements}

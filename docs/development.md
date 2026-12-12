@@ -86,3 +86,10 @@ Always commit as `0libote <79215282+0libote@users.noreply.github.com>`. Check bo
 - Save a collection with two platforms and a tag, then edit the tag on one game. Check that membership updates. Rename and remove the collection and verify that both games remain.
 - Open the card menu with right-click and Shift+F10. Prefer a non-installed copy, select a different game and reopen the first. Verify that Installed still limits choices to installed copies.
 - In a disposable Windows library, open Refresh game libraries and test each source and Refresh all. Check per-store counts and errors with one source unavailable. Steam should use local auto-detection without requiring an account key.
+
+### Windows installed store and session checks
+
+- Run `cargo test --lib installed_stores -- --include-ignored --nocapture` for read-only local registry discovery. The ignored test prints counts or unavailable-client messages without importing anything.
+- In a disposable library, import registered EA, Battle.net, GOG and Ubisoft Connect games twice. Verify persisted favorites and progress, store grouping, and a missing installation after refresh. Compare GOG dispatch to the registered executable and Ubisoft dispatch to the client.
+- Launch a trusted direct executable and keep the launcher open. On exit check for one timed history row and updated playtime. Launch a store shortcut and check that the untimed row becomes a single detected session when the game starts within two minutes. Start a game outside the launcher, check the minute checkpoint and exit total, then disable external tracking in Preferences and verify a new external start adds no time. Install requests must leave history unchanged.
+- Log minutes on a physical copy, save a Playing filter, then mark the game Completed. Verify the collection updates and the history survives restart and backup restore.

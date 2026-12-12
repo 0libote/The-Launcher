@@ -1,5 +1,6 @@
 import {
   identity,
+  trackedPlaytime,
   isConsoleOnly,
   source,
   type Collection,
@@ -59,7 +60,18 @@ export function copyPlatform(game: Game) {
 export function groupCopies(games: Game[]) {
   const titles = new Map<string, Game[]>();
   for (const game of games) {
-    if (!['Steam', 'Epic', 'Xbox'].includes(source(game))) continue;
+    if (
+      ![
+        'Steam',
+        'Epic',
+        'Xbox',
+        'GOG',
+        'Ubisoft Connect',
+        'EA',
+        'Battle.net',
+      ].includes(source(game))
+    )
+      continue;
     const title = copyTitle(game);
     const copies = titles.get(title);
     if (copies) copies.push(game);
@@ -99,7 +111,7 @@ export function representatives(
     return (
       copies.find((copy) => identity(copy) === selectedKey) ??
       copies.find((copy) => preferred.has(identity(copy))) ??
-      (sort === 'playtime' && game.metadata.playtime_seconds != null
+      (sort === 'playtime' && trackedPlaytime(game) != null
         ? game
         : undefined) ??
       copies.find((copy) => copy.installed) ??

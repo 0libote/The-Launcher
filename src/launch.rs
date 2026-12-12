@@ -13,6 +13,8 @@ pub enum LaunchPlan {
         directory: PathBuf,
     },
     Steam(String),
+    Battlenet(String),
+    Ubisoft(String),
     Epic(String),
     Xbox(String),
     XboxStore(String),
@@ -66,6 +68,12 @@ pub fn xbox_shell_moniker(package_id: &str) -> Result<String> {
 }
 
 pub fn is_install(game: &Game) -> bool {
+    if matches!(game.target, Target::GamePass { .. }) {
+        return true;
+    }
+    if let Target::XboxStore { package_id, .. } = &game.target {
+        return game.installed != Some(true) || package_id.is_none();
+    }
     game.installed == Some(false)
         && !matches!(
             game.target,
@@ -76,6 +84,29 @@ pub fn is_install(game: &Game) -> bool {
 pub fn plan(game: &Game) -> Result<LaunchPlan> {
     validate_game(game)?;
     match &game.target {
+        Target::Ea { .. }
+        | Target::Battlenet { .. }
+        | Target::Gog { .. }
+        | Target::Ubisoft { .. }
+            if game.installed != Some(true) =>
+        {
+            bail!("Reinstall this game in its store and refresh the library")
+        }
+        Target::Ubisoft { id } => Ok(LaunchPlan::Ubisoft(format!("uplay://launch/{id}/0"))),
+        Target::Battlenet { id } => Ok(LaunchPlan::Battlenet(format!(
+            "--exec=launch {}",
+            crate::installed_stores::battle_code(id).context("Unsupported Battle.net game")?
+        ))),
+        Target::Ea { path, .. } | Target::Gog { path, .. } => {
+            if !path.is_file() {
+                bail!("Game is missing. Refresh its installation.")
+            }
+            Ok(LaunchPlan::Executable {
+                path: path.clone(),
+                arguments: vec![],
+                directory: path.parent().context("No game install folder")?.to_owned(),
+            })
+        }
         Target::Steam { app_id } => Ok(LaunchPlan::Steam(steam_uri(*app_id, game.installed)?)),
         Target::Epic {
             app_name,
@@ -170,6 +201,20 @@ pub fn plan(game: &Game) -> Result<LaunchPlan> {
 }
 pub fn launch(game: &Game) -> Result<Option<Child>> {
     match plan(game)? {
+        LaunchPlan::Battlenet(arg) => {
+            let mut child = Command::new(crate::installed_stores::battle_client()?)
+                .arg(arg)
+                .spawn()
+                .context("Could not start Battle.net")?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok(None)
+        }
+        LaunchPlan::Ubisoft(uri) => {
+            open::that_detached(&uri).context("Could not open Ubisoft Connect")?;
+            Ok(None)
+        }
         LaunchPlan::Steam(uri) => {
             open_steam_uri(&uri)?;
             Ok(None)
@@ -393,6 +438,42 @@ mod tests {
             plan(&game_pass).unwrap(),
             LaunchPlan::Xbox("shell:AppsFolder\\Fam!Game".into())
         );
+    }
+
+    #[test]
+    fn installed_store_routes_and_catalog_pages_are_distinct() {
+        let mut game: Game = serde_json::from_value(
+            json!({"name":"Example","target":{"kind":"ubisoft","id":926},"installed":true}),
+        )
+        .unwrap();
+        assert_eq!(
+            plan(&game).unwrap(),
+            LaunchPlan::Ubisoft("uplay://launch/926/0".into())
+        );
+        game.installed = Some(false);
+        assert!(plan(&game).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Example.exe");
+        std::fs::write(&path, "fixture").unwrap();
+        game.target = Target::Gog {
+            id: 42,
+            path: path.clone(),
+        };
+        assert!(plan(&game).is_err());
+        game.installed = Some(true);
+        assert_eq!(
+            plan(&game).unwrap(),
+            LaunchPlan::Executable {
+                path,
+                arguments: vec![],
+                directory: dir.path().to_owned()
+            }
+        );
+        game.target = Target::GamePass {
+            product_id: "9P8LR42PTRGJ".into(),
+        };
+        game.installed = None;
+        assert!(is_install(&game));
     }
 
     #[test]

@@ -144,6 +144,7 @@ test('Windows refresh all isolates failures, uses auto-detection and shows fresh
                 return { warnings: [] };
               case 'import_epic':
                 throw new Error('Epic is offline');
+              case 'import_installed_store':
               case 'import_xbox':
                 return { warnings: [] };
               case 'import_game_pass':
@@ -183,6 +184,10 @@ test('Windows refresh all isolates failures, uses auto-detection and shows fresh
   expect(calls.map((call: { name: string }) => call.name).sort()).toEqual([
     'import_epic',
     'import_game_pass',
+    'import_installed_store',
+    'import_installed_store',
+    'import_installed_store',
+    'import_installed_store',
     'import_steam',
     'import_xbox',
   ]);

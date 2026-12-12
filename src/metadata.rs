@@ -16,6 +16,10 @@ use std::{
 #[serde(default)]
 pub struct GameMetadata {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub install_root: Option<PathBuf>,
+    #[serde(skip_serializing_if = "crate::activity::Activity::empty")]
+    pub activity: crate::activity::Activity,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub playtime_seconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub achievements: Option<(usize, usize)>,
@@ -56,6 +60,7 @@ impl ArtworkProvider {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub track_external: bool,
     pub automatic: bool,
     pub download_text: bool,
     pub download_cover: bool,
@@ -66,6 +71,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            track_external: true,
             automatic: true,
             download_text: true,
             download_cover: true,
@@ -121,6 +127,7 @@ impl Settings {
     /// replace custom or downloaded art.
     pub fn covers_only(&self) -> Self {
         Self {
+            track_external: self.track_external,
             automatic: self.automatic,
             download_text: false,
             download_cover: true,

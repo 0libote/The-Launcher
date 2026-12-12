@@ -13,6 +13,10 @@ export type Target =
       arguments: string[];
       working_directory: string | null;
     }
+  | { kind: 'ea'; id: string; path: string }
+  | { kind: 'battlenet'; id: string }
+  | { kind: 'gog'; id: number; path: string }
+  | { kind: 'ubisoft'; id: number }
   | { kind: 'steam'; app_id: number }
   | {
       kind: 'epic';
@@ -36,7 +40,32 @@ export type Target =
   // catalogue `id` is generated once by the UI (UUID) and never changes, so
   // renames and platform corrections keep the same entry identity.
   | { kind: 'physical'; id: string; platform: string; format: string };
+export const progressLabels = {
+  unsorted: 'Unsorted',
+  backlog: 'Backlog',
+  playing: 'Playing',
+  paused: 'Paused',
+  completed: 'Completed',
+  dropped: 'Dropped',
+} as const;
+export type Progress = keyof typeof progressLabels;
+export interface Activity {
+  progress: Progress;
+  launches: number;
+  tracked_seconds: number;
+  sessions: {
+    started_at: number;
+    seconds: number | null;
+    origin: 'detected' | 'direct' | 'manual' | 'store';
+  }[];
+}
+export function trackedPlaytime(game: Game) {
+  const local = game.metadata.activity?.tracked_seconds ?? 0;
+  const store = game.metadata.playtime_seconds;
+  return local ? Math.max(local, store ?? 0) : store;
+}
 export interface Metadata {
+  activity?: Activity;
   playtime_seconds?: number;
   achievements?: [number, number];
   steam_app_id?: number | null;
@@ -78,6 +107,10 @@ export type Collection =
   | 'Recently played'
   | 'PC'
   | 'Physical'
+  | 'EA'
+  | 'Battle.net'
+  | 'GOG'
+  | 'Ubisoft Connect'
   | 'Steam'
   | 'Epic'
   | 'Xbox'
@@ -113,6 +146,7 @@ export interface Workspace {
   layouts: { name: string; layout: Layout; skin: Skin }[];
 }
 export interface Settings {
+  track_external?: boolean;
   automatic: boolean;
   download_text: boolean;
   download_cover: boolean;
@@ -135,6 +169,7 @@ export const emptyMetadata = (): Metadata => ({
   sources: {},
 });
 export const defaultSettings = (): Settings => ({
+  track_external: true,
   automatic: true,
   download_text: true,
   download_cover: true,
@@ -217,6 +252,10 @@ export const defaultWorkspace = (): Workspace => ({
 export function source(game: Game): string {
   return {
     executable: 'PC',
+    ea: 'EA',
+    battlenet: 'Battle.net',
+    gog: 'GOG',
+    ubisoft: 'Ubisoft Connect',
     steam: 'Steam',
     epic: 'Epic',
     xbox: 'Xbox',
@@ -230,11 +269,27 @@ export type XboxFilter = 'all' | 'owned' | 'console' | 'pc' | 'installed';
 export function isConsoleOnly(game: Game) {
   return game.target.kind === 'xbox_store' && game.target.console_only === true;
 }
+export function missingLocalInstall(game: Game) {
+  return (
+    (game.target.kind === 'ea' ||
+      game.target.kind === 'battlenet' ||
+      game.target.kind === 'gog' ||
+      game.target.kind === 'ubisoft') &&
+    game.installed !== true
+  );
+}
 export function isLaunchable(game: Game): boolean {
+  if (missingLocalInstall(game)) return false;
   return game.target.kind !== 'physical' && !isConsoleOnly(game);
 }
 
 export function gameAction(game: Game) {
+  if (missingLocalInstall(game))
+    return {
+      verb: 'View',
+      label: 'Reinstall in ' + source(game) + ' and refresh',
+      icon: 'refresh',
+    } as const;
   if (isConsoleOnly(game))
     return { verb: 'View', label: 'Console only', icon: 'shelf' } as const;
   if (game.target.kind === 'game_pass')
@@ -269,6 +324,11 @@ export const asciiLower = (value: string) =>
 export function identity(game: Game): string {
   const target = game.target;
   switch (target.kind) {
+    case 'ea':
+    case 'battlenet':
+    case 'gog':
+    case 'ubisoft':
+      return target.kind + ':' + target.id;
     case 'steam':
       return `steam:${target.app_id}`;
     case 'epic':
@@ -353,7 +413,17 @@ export function filterGames(
     )
       return false;
     if (
-      ['PC', 'Steam', 'Epic', 'Xbox', 'Physical'].includes(collection) &&
+      [
+        'PC',
+        'Steam',
+        'Epic',
+        'Xbox',
+        'Physical',
+        'EA',
+        'Battle.net',
+        'GOG',
+        'Ubisoft Connect',
+      ].includes(collection) &&
       source(game) !== collection
     )
       return false;
@@ -390,8 +460,8 @@ export function filterGames(
   if (sort === 'playtime')
     result.sort(
       (a, b) =>
-        (b.metadata.playtime_seconds ?? -1) -
-          (a.metadata.playtime_seconds ?? -1) || a.name.localeCompare(b.name),
+        (trackedPlaytime(b) ?? -1) - (trackedPlaytime(a) ?? -1) ||
+        a.name.localeCompare(b.name),
     );
   if (sort === 'recent')
     result.sort(

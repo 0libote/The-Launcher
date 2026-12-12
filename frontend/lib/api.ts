@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event';
 import { LogicalSize } from '@tauri-apps/api/dpi';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -27,6 +28,11 @@ const asciiLower = (value: string) =>
   value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 function handle(target: Target): string {
   switch (target.kind) {
+    case 'ea':
+    case 'battlenet':
+    case 'gog':
+    case 'ubisoft':
+      return target.kind + ':' + target.id;
     case 'steam':
       return `steam:${target.app_id}`;
     case 'epic':
@@ -42,6 +48,15 @@ function handle(target: Target): string {
     case 'executable':
       return `exe:${navigator.userAgent.includes('Windows') ? asciiLower(target.path) : target.path}`;
   }
+}
+export function onActivity(callback: (failure: string | null) => void) {
+  if (!desktop) return () => {};
+  const subscription = listen<string | null>('activity-updated', (event) =>
+    callback(event.payload),
+  ).catch(() => null);
+  return () => {
+    void subscription.then((stop) => stop?.());
+  };
 }
 async function native(
   name: string,
@@ -100,6 +115,7 @@ export async function command<T = unknown>(
       });
       break;
     }
+    case 'steam_activity_refresh':
     case 'xbox_owned_begin':
     case 'xbox_owned_cancel':
     case 'open_store_library':
@@ -128,6 +144,13 @@ export async function command<T = unknown>(
       else throw new Error('Unsupported game edit.');
       break;
     }
+    case 'game_activity':
+      result = await native(name, {
+        handle: id,
+        progress: args.progress,
+        minutes: args.minutes,
+      });
+      break;
     case 'launch_game':
       result = await native('game_launch', { handle: id });
       break;
@@ -163,6 +186,13 @@ export async function command<T = unknown>(
       break;
     case 'import_games': {
       const source = args.source as string;
+      if (['gog', 'ubisoft connect', 'ea', 'battle.net'].includes(source)) {
+        result = await native('import_installed_store', {
+          store:
+            source === 'ubisoft connect' ? 'ubisoft' : source.replace('.', ''),
+        });
+        break;
+      }
       const input =
         source === 'steam'
           ? {

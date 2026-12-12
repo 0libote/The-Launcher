@@ -14,6 +14,20 @@ pub enum Target {
         arguments: Vec<String>,
         working_directory: Option<PathBuf>,
     },
+    Ea {
+        id: String,
+        path: PathBuf,
+    },
+    Battlenet {
+        id: String,
+    },
+    Gog {
+        id: u64,
+        path: PathBuf,
+    },
+    Ubisoft {
+        id: u64,
+    },
     Steam {
         app_id: u32,
     },
@@ -80,6 +94,10 @@ impl Game {
     /// on Windows for executables, store keys always).
     pub fn handle(&self) -> String {
         match &self.target {
+            Target::Ea { id, .. } => format!("ea:{id}"),
+            Target::Battlenet { id } => format!("battlenet:{id}"),
+            Target::Gog { id, .. } => format!("gog:{id}"),
+            Target::Ubisoft { id } => format!("ubisoft:{id}"),
             Target::Steam { app_id } => format!("steam:{app_id}"),
             Target::Epic { app_name, .. } => format!("epic:{}", app_name.to_ascii_lowercase()),
             Target::Xbox { package_id, .. } => format!("xbox:{}", package_id.to_ascii_lowercase()),
@@ -106,6 +124,10 @@ impl Game {
     pub fn source(&self) -> &'static str {
         match self.target {
             Target::Executable { .. } => "PC",
+            Target::Ea { .. } => "EA",
+            Target::Battlenet { .. } => "Battle.net",
+            Target::Gog { .. } => "GOG",
+            Target::Ubisoft { .. } => "Ubisoft Connect",
             Target::Steam { .. } => "Steam",
             Target::Epic { .. } => "Epic",
             Target::Xbox { .. } | Target::XboxStore { .. } => "Xbox",
@@ -116,7 +138,17 @@ impl Game {
 
     /// Non-launchable catalogue records have no dispatch target.
     pub fn launchable(&self) -> bool {
-        !matches!(self.target, Target::Physical { .. })
+        match self.target {
+            Target::Physical { .. }
+            | Target::XboxStore {
+                console_only: true, ..
+            } => false,
+            Target::Ea { .. }
+            | Target::Battlenet { .. }
+            | Target::Ubisoft { .. }
+            | Target::Gog { .. } => self.installed == Some(true),
+            _ => true,
+        }
     }
 
     /// Store-backed entries hide instead of deleting, like Steam does today.
@@ -231,6 +263,10 @@ impl Library {
 }
 fn same_target(a: &Target, b: &Target) -> bool {
     match (a, b) {
+        (Target::Ea { id: a, .. }, Target::Ea { id: b, .. })
+        | (Target::Battlenet { id: a }, Target::Battlenet { id: b }) => a == b,
+        (Target::Gog { id: a, .. }, Target::Gog { id: b, .. })
+        | (Target::Ubisoft { id: a }, Target::Ubisoft { id: b }) => a == b,
         (Target::Steam { app_id: a }, Target::Steam { app_id: b }) => a == b,
         (Target::Epic { app_name: a, .. }, Target::Epic { app_name: b, .. }) => {
             a.eq_ignore_ascii_case(b)
@@ -278,6 +314,29 @@ pub fn validate_game(game: &Game) -> Result<()> {
         bail!("Give the game a name");
     }
     match &game.target {
+        Target::Gog { id, .. } | Target::Ubisoft { id }
+            if *id == 0 || *id > 9_007_199_254_740_991 =>
+        {
+            bail!("Invalid game ID")
+        }
+        Target::Ea { id, .. }
+            if id.is_empty()
+                || id.len() > 128
+                || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') =>
+        {
+            bail!("Invalid EA ID")
+        }
+        Target::Battlenet { id } if crate::installed_stores::battle_code(id).is_none() => {
+            bail!("Unsupported Battle.net product")
+        }
+        Target::Ea { path, .. } | Target::Gog { path, .. }
+            if !path.is_absolute()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) =>
+        {
+            bail!("Invalid game executable")
+        }
         Target::Steam { app_id: 0 } => bail!("Steam app ID must be positive"),
         Target::Epic {
             app_name,

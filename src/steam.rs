@@ -17,6 +17,7 @@ pub struct SteamGame {
     pub app_id: u32,
     pub name: String,
     pub installed: bool,
+    pub install_location: Option<PathBuf>,
     pub cover: Option<std::path::PathBuf>,
 }
 
@@ -269,11 +270,12 @@ fn collect_installed(root: &Path) -> Result<(HashMap<u32, SteamGame>, Vec<String
                 .to_string_lossy()
                 .into_owned();
             match parse_manifest(manifest_path, steamapps) {
-                Ok(Some((app_id, name))) => {
+                Ok(Some((app_id, name, game_dir))) => {
                     by_id.entry(app_id).or_insert_with(|| SteamGame {
                         app_id,
                         name,
                         installed: true,
+                        install_location: Some(game_dir),
                         cover: cover_for(root, app_id),
                     });
                 }
@@ -361,7 +363,10 @@ fn manifest_paths(steamapps: &Path) -> Result<Vec<PathBuf>> {
 ///
 /// Errors describe skipped files for warnings; filtering (StateFlags,
 /// missing install dir, appid 0, the redistributable) returns `Ok(None)`.
-fn parse_manifest(manifest_path: &Path, steamapps: &Path) -> Result<Option<(u32, String)>> {
+fn parse_manifest(
+    manifest_path: &Path,
+    steamapps: &Path,
+) -> Result<Option<(u32, String, PathBuf)>> {
     let text = fs::read_to_string(manifest_path).map_err(|_| anyhow!("cannot be read"))?;
     let kv = parse_kv(&text).map_err(|_| anyhow!("cannot be parsed"))?;
 
@@ -418,7 +423,7 @@ fn parse_manifest(manifest_path: &Path, steamapps: &Path) -> Result<Option<(u32,
         return Ok(None);
     }
 
-    Ok(Some((app_id, name)))
+    Ok(Some((app_id, name, game_dir)))
 }
 
 /// Reject anything that could escape `steamapps/common`: absolute paths
@@ -598,6 +603,7 @@ fn merge_owned(
                         app_id: entry.app_id,
                         name: entry.name,
                         installed: false,
+                        install_location: None,
                         cover,
                     },
                 );
@@ -867,12 +873,14 @@ mod tests {
                     app_id: 10,
                     name: "Alpha".into(),
                     installed: true,
+                    install_location: Some(steamapps.join("common/Alpha")),
                     cover: None,
                 },
                 SteamGame {
                     app_id: 20,
                     name: "Zulu".into(),
                     installed: true,
+                    install_location: Some(steamapps.join("common/Zulu")),
                     cover: None,
                 },
             ]
@@ -1022,6 +1030,7 @@ mod tests {
                 app_id: 10,
                 name: "Old Alpha".into(),
                 installed: true,
+                install_location: None,
                 cover: None,
             },
         )]);
