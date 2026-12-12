@@ -28,6 +28,7 @@
   import {
     defaultWorkspace,
     defaultSettings,
+    canFetchMetadata,
     coverFillQueue,
     filterGames,
     gameAction,
@@ -341,6 +342,38 @@
     if (await command<boolean>('refresh_game_pass', { force, market }))
       await reloadLibrary();
   }
+  let xboxProductsChecked = false;
+  const attemptedMetadata = new Set<string>();
+  function fillStoreGames(store: 'Epic' | 'Xbox', force: boolean) {
+    if (!settings.automatic || !settings.download_text) return;
+    const games = library.games.filter((game) => {
+      if (
+        source(game) !== store ||
+        game.hidden ||
+        game.metadata.description ||
+        (game.target.kind === 'xbox_store' &&
+          !game.target.account_owned &&
+          !game.target.package_id)
+      )
+        return false;
+      const key = identity(game);
+      if (!force && attemptedMetadata.has(key)) return false;
+      if (!force && !game.metadata.steam_app_id) {
+        const missed = localStorage.getItem('launcher-unmatched:' + key);
+        if (missed) {
+          const [at, ...title] = missed.split(' ');
+          if (
+            title.join(' ') === game.name &&
+            Date.now() - Number(at) < 86400000
+          )
+            return false;
+        }
+      }
+      attemptedMetadata.add(key);
+      return true;
+    });
+    if (games.length) void automaticMetadata(games);
+  }
   async function refreshStore(store: Store, force = false) {
     if (storeScanning[store]) return;
     storeScanning[store] = true;
@@ -352,8 +385,11 @@
       } else {
         const result = await command<{ warnings: string[] }>('import_games', {
           source: store.toLowerCase(),
+          resolveProducts: force || !xboxProductsChecked,
         });
+        if (store === 'Xbox') xboxProductsChecked = true;
         await reloadLibrary();
+        fillStoreGames(store, force);
         storeMessage[store] = [
           refreshSummary(before, library.games, store),
           result.warnings[0],
@@ -379,6 +415,7 @@
       const count = await command<number>('xbox_owned_finish', { code });
       if (attempt !== xboxSignInGeneration) return;
       await reloadLibrary();
+      fillStoreGames('Xbox', false);
       xboxSignInMessage = `Synced ${count} Xbox PC ${count === 1 ? 'purchase' : 'purchases'} · ${refreshSummary(before, library.games, 'Xbox')}`;
     } catch (error) {
       if (attempt === xboxSignInGeneration) xboxSignInMessage = String(error);
@@ -636,7 +673,10 @@
       await reload();
       if (modal === 'import' && generation === modalGeneration) modal = null;
       const summary = refreshSummary(before, library.games, store);
-      if (settings.automatic) await automaticMetadata(library.games);
+      if (settings.automatic)
+        void automaticMetadata(
+          library.games.filter((game) => source(game) === store),
+        );
       status = store + ' · ' + summary;
     });
   }
@@ -658,16 +698,21 @@
           (game) =>
             !game.hidden &&
             !queued.has(identity(game)) &&
-            (game.target.kind === 'steam' || game.metadata.steam_app_id),
+            canFetchMetadata(game) &&
+            (game.target.kind !== 'xbox_store' ||
+              game.target.account_owned ||
+              game.target.package_id ||
+              game.metadata.steam_app_id),
         );
     for (const game of eligible)
       metadataQueue.push({ key: identity(game), coversOnly: onlyCovers });
     if (metadataRunning) return;
     if (!metadataQueue.length) {
-      if (onlyCovers) status = 'No missing covers for games matched to Steam';
+      if (onlyCovers) status = 'No missing covers to fill';
       return;
     }
     let filled = 0;
+    let skipped = 0;
     metadataRunning = true;
     stopMetadata = false;
     try {
@@ -696,14 +741,33 @@
               (warning) => game.name + ' · ' + warning,
             ),
           ];
-          await reloadLibrary();
+          const index = library.games.indexOf(game);
+          if (index >= 0 && result.game && identity(result.game) === key)
+            library.games[index] = result.game;
+          else await reloadLibrary();
           if (
-            result.warnings?.some((warning) => /429|rate limit/i.test(warning))
+            result.warnings?.some((warning) =>
+              warning.includes('No unique Steam match'),
+            )
+          ) {
+            skipped++;
+            if (['Epic', 'Xbox'].includes(source(game)))
+              localStorage.setItem(
+                'launcher-unmatched:' + key,
+                Date.now() + ' ' + game.name,
+              );
+          }
+          if (
+            result.warnings?.some((warning) =>
+              /429|rate limit|could not be reached|timeout/i.test(warning),
+            )
           )
             stopMetadata = true;
         } catch (e) {
-          warnings = [...warnings, String(e)];
-          stopMetadata = true;
+          warnings = [...warnings, game.name + ' - ' + String(e)];
+          skipped++;
+          if (/429|rate limit|could not be reached|timeout/i.test(String(e)))
+            stopMetadata = true;
         }
         if (metadataQueue.length && !stopMetadata)
           await new Promise((resolve) => setTimeout(resolve, 500));
@@ -712,7 +776,11 @@
         ? 'Metadata fetching stopped'
         : onlyCovers
           ? `Filled ${filled} missing ${filled === 1 ? 'cover' : 'covers'}`
-          : 'Metadata updated';
+          : skipped
+            ? 'Metadata finished. ' +
+              skipped +
+              (skipped === 1 ? ' game needs review.' : ' games need review.')
+            : 'Metadata updated';
     } finally {
       metadataRunning = false;
       metadataQueue.length = 0;
@@ -1194,9 +1262,11 @@
                   ? 'Out of sight, still part of your collection.'
                   : collection === 'Game Pass'
                     ? 'PC Game Pass catalog. The Xbox app checks your subscription and installs games.'
-                    : collection === 'Epic' && windowsDesktop
-                      ? 'Games from Epic’s local library cache. Epic confirms access when you install.'
-                      : 'A little less searching. A little more playing.'}
+                    : collection === 'Xbox' && windowsDesktop
+                      ? 'Installed games and cached PC purchases. Sync Xbox purchases to check your Microsoft account.'
+                      : collection === 'Epic' && windowsDesktop
+                        ? 'Games from Epic’s local library cache. Epic confirms access when you install.'
+                        : 'A little less searching. A little more playing.'}
             </p>
           </div>
           <span class="collection-total"

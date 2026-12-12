@@ -248,10 +248,10 @@
       ><Icon name="image" />Fill missing covers</Button
     >
     <p class="field-hint">
-      Fill missing information uses your saved download preferences. Fill
-      missing covers downloads only cover artwork, and only for games matched to
-      Steam that have no cover. Covers you picked or already have are never
-      replaced. You can stop either queue from the status bar.
+      Epic and Xbox supply store information and covers when available. Unlinked
+      digital games use a Steam title search. Only a unique exact match is
+      applied. Choose Find metadata for ambiguous titles. Cover fills keep
+      existing artwork. Stop either queue from the status bar.
     </p>
   {:else}
     <p class="muted">

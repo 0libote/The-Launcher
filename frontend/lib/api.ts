@@ -172,7 +172,7 @@ export async function command<T = unknown>(
             }
           : source === 'epic'
             ? { manifest_dir: args.root }
-            : {};
+            : { resolve_products: args.resolveProducts ?? true };
       result = await native(`import_${source}`, { input });
       break;
     }
@@ -183,12 +183,10 @@ export async function command<T = unknown>(
       const appId =
         args.appId ??
         (target?.kind === 'steam' ? target.app_id : args.linkedId);
-      if (!appId)
-        throw new Error('Find and select a Steam match for this game first.');
       result = await native('metadata_fetch', {
         input: {
           handle: id,
-          app_id: appId,
+          app_id: appId ?? null,
           replace: args.replace ?? false,
           covers_only: args.coversOnly ?? false,
           api_key: args.key || null,

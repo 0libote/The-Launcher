@@ -8,7 +8,7 @@ export async function coverThumbnail(
   game: Game,
   kind: 'cover' | 'background' | 'logo' = 'cover',
 ): Promise<string | null> {
-  const key = `${identity(game)}:${kind}:${kind === 'cover' ? game.cover : game.metadata[kind]}`;
+  const key = `${identity(game)}:${kind}:${kind === 'cover' ? (game.cover ?? (game.metadata.generated_cover ? null : game.metadata.store_cover)) : game.metadata[kind]}`;
   if (cache.has(key)) {
     const value = cache.get(key)!;
     cache.delete(key);

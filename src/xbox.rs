@@ -327,7 +327,7 @@ fn store_id_for_install(directory: &Path) -> Option<String> {
         .split_once("</StoreId>")?
         .0
         .trim();
-    valid_product_id(id).then(|| id.to_ascii_uppercase())
+    (valid_product_id(id) && id != "000000000000").then(|| id.to_ascii_uppercase())
 }
 
 /// Best-effort Application Id from `AppxManifest.xml`. Most games use `App`;
@@ -475,6 +475,8 @@ mod tests {
             parse_appx(&input).games[0].product_id.as_deref(),
             Some("9P8LR42PTRGJ")
         );
+        std::fs::write(&config, "<Game><StoreId>000000000000</StoreId></Game>").unwrap();
+        assert_eq!(parse_appx(&input).games[0].product_id, None);
         std::fs::write(&config, "<Game><StoreId>bad/id</StoreId></Game>").unwrap();
         assert_eq!(parse_appx(&input).games[0].product_id, None);
     }

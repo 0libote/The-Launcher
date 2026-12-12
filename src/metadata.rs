@@ -16,6 +16,10 @@ use std::{
 #[serde(default)]
 pub struct GameMetadata {
     pub steam_app_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub store_cover: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub generated_cover: bool,
     pub description: String,
     pub developers: Vec<String>,
     pub publishers: Vec<String>,
@@ -98,7 +102,7 @@ impl Settings {
                 || game.metadata.age_rating.is_empty()
                 || game.metadata.critic_score.is_none()
                 || game.metadata.release_date.is_empty();
-            next.download_cover &= game.cover.is_none();
+            next.download_cover &= game.cover.is_none() && !game.metadata.generated_cover;
             next.download_background &= game.metadata.background.is_none();
             next.download_logo &= game.metadata.logo.is_none();
         }
@@ -231,7 +235,15 @@ pub fn apply(game: &mut Game, baseline: &Game, fetched: Fetched, replace: bool) 
                 from.logo.clone(),
             ),
         };
+        if kind == ImageKind::Cover
+            && game.metadata.generated_cover != baseline.metadata.generated_cover
+        {
+            continue;
+        }
         if incoming.is_some() && current == old && (replace || current.is_none()) {
+            if kind == ImageKind::Cover {
+                game.metadata.generated_cover = false;
+            }
             *current = incoming;
             if let Some(source) = from.sources.get(kind.field()) {
                 game.metadata
@@ -298,6 +310,13 @@ impl Provider {
         )?;
         parse_matches(&data)
     }
+    pub fn exact_match(&self, name: &str) -> Result<Option<u32>> {
+        let query = normalized_title(name);
+        if query.is_empty() || query.len() > 256 {
+            return Ok(None);
+        }
+        Ok(unique_match(&query, &self.search(&query)?))
+    }
     pub fn images(
         &self,
         id: u32,
@@ -338,9 +357,7 @@ impl Provider {
     }
     pub fn download(&self, choice: &ImageChoice, cache: &Path) -> Result<PathBuf> {
         trusted_image_url(&choice.url)?;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        choice.url.hash(&mut hasher);
-        let path = cache.join(format!("{:016x}.png", hasher.finish()));
+        let path = cached_image_path(cache, &choice.url);
         if path.is_file()
             && std::fs::metadata(&path)?.len() <= 16 * 1024 * 1024
             && validate_image(&std::fs::read(&path)?).is_ok()
@@ -459,6 +476,23 @@ fn steam_images(id: u32, kind: ImageKind) -> Vec<ImageChoice> {
         })
         .collect()
 }
+fn normalized_title(name: &str) -> String {
+    name.replace(['\u{ae}', '\u{2122}'], "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn unique_match(query: &str, hits: &[Match]) -> Option<u32> {
+    let mut ids = hits
+        .iter()
+        .filter(|hit| normalized_title(&hit.name) == query)
+        .map(|hit| hit.app_id);
+    let id = ids.next()?;
+    ids.all(|other| other == id).then_some(id)
+}
+
 fn parse_matches(value: &Value) -> Result<Vec<Match>> {
     let items = value["items"]
         .as_array()
@@ -623,6 +657,12 @@ fn parse_images(value: &Value) -> Result<Vec<ImageChoice>> {
     }
     Ok(out)
 }
+pub(crate) fn cached_image_path(cache: &Path, url: &str) -> PathBuf {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    cache.join(format!("{:016x}.png", hasher.finish()))
+}
+
 fn trusted_image_url(raw: &str) -> Result<()> {
     let url = reqwest::Url::parse(raw).context("Invalid artwork URL")?;
     let host = url.host_str().unwrap_or_default();
@@ -634,6 +674,8 @@ fn trusted_image_url(raw: &str) -> Result<()> {
         || url.fragment().is_some()
         || !(host.ends_with(".steamstatic.com")
             || host == "steamcdn-a.akamaihd.net"
+            || host == "cdn1.epicgames.com"
+            || host == "store-images.s-microsoft.com"
             || host == "cdn2.steamgriddb.com")
     {
         bail!("Artwork URL is outside supported provider media hosts");
@@ -686,6 +728,20 @@ pub fn ui_thumbnail_from_bytes(bytes: &[u8]) -> Result<UiThumbnail> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_matches_require_one_exact_title() {
+        let mut hits = vec![Match {
+            app_id: 1,
+            name: "Game\u{ae}  Two".into(),
+        }];
+        assert_eq!(unique_match("game two", &hits), Some(1));
+        assert_eq!(unique_match("game", &hits), None);
+        hits.push(Match {
+            app_id: 2,
+            name: "Game Two".into(),
+        });
+        assert_eq!(unique_match("game two", &hits), None);
+    }
     #[test]
     fn provider_data_is_bounded_and_matches_exact_app() {
         let value = serde_json::json!({"42":{"success":true,"data":{"steam_appid":42,"short_description":"<b>Hello</b> &amp; welcome","developers":["Studio"],"genres":[{"description":"Action"}],"categories":[{"description":"Single-player"}],"required_age":"18","metacritic":{"score":88},"release_date":{"date":"Coming soon"}}}});

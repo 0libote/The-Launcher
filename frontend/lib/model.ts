@@ -37,6 +37,8 @@ export type Target =
   | { kind: 'physical'; id: string; platform: string; format: string };
 export interface Metadata {
   steam_app_id?: number | null;
+  store_cover?: string;
+  generated_cover?: boolean;
   description: string;
   developers: string[];
   publishers: string[];
@@ -266,9 +268,10 @@ export function identity(game: Game): string {
       return `executable:${target.path}`;
   }
 }
-/** Games eligible for a bulk cover fill: visible, Steam-linked (own store ID
- * or a matched metadata ID), and missing a cover. Entries with custom or
- * downloaded art are excluded so a fill can never overwrite them. */
+/** Unlinked digital entries can use the store poster or a unique title match. */
+export function canFetchMetadata(game: Game) {
+  return game.target.kind !== 'physical' || Boolean(game.metadata.steam_app_id);
+}
 export function coverFillQueue(
   games: Game[],
   queued: Iterable<string> = [],
@@ -278,7 +281,8 @@ export function coverFillQueue(
     (game) =>
       !game.hidden &&
       !skip.has(identity(game)) &&
-      (game.target.kind === 'steam' || Boolean(game.metadata.steam_app_id)) &&
+      canFetchMetadata(game) &&
+      !game.metadata.generated_cover &&
       game.cover == null,
   );
 }

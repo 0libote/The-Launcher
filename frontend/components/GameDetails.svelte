@@ -57,7 +57,9 @@
       <ArtworkImage {game} kind="logo" />
     </div>{/if}
   <div class="detail-identity" class:no-hero={!game.metadata.background}>
-    {#if cover || game.cover}<div class="detail-cover">
+    {#if cover || game.cover || (game.metadata.store_cover && !game.metadata.generated_cover)}<div
+        class="detail-cover"
+      >
         <Cover {game} url={cover} />
       </div>{/if}
     <div class="detail-heading">

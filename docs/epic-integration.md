@@ -2,12 +2,16 @@
 
 On Windows, The Launcher checks Epic’s local data after opening the saved library and when you return to the window. The **Epic** collection has a refresh button and a shortcut to the official Epic library. Your existing Epic Games Launcher sign-in populates its local catalog as part of normal use.
 
-The scan reads two files under `%PROGRAMDATA%\Epic\EpicGamesLauncher\Data`:
+For Epic Games Launcher v2, the default scan reads the most recently modified account library in `%LOCALAPPDATA%\com.epicgames.eglv2\cache\prod\account\*\library-cache.json`. It joins owned applications to `catalog-cache.json` by item, namespace and app ID. Only Windows base games are added. Completed entries in `installations.jsonl` with an existing game folder determine installation status. Existing add-on records can keep their install status. The Launcher never opens the Epic credential store.
+
+A stale or partial cache can omit games. Open Library in the Epic client under the intended account, let it finish loading, then choose **Refresh library** in The Launcher. A refresh leaves saved games in place if the catalog is unreadable. The Launcher keeps previously imported entries across account changes.
+
+For the legacy launcher, the scan reads two sources under `%PROGRAMDATA%\Epic\EpicGamesLauncher\Data`:
 
 - `Manifests\*.item` supplies installed games. An installed entry needs an existing installation folder and a completed install. The scan excludes engine tools, plugins, and non-launchable add-ons.
 - `Catalog\catcache.bin` supplies cached Windows game titles and Epic app IDs. The Launcher reads metadata only. The cache is machine-wide and can lag Epic’s current library, including after an account switch. Epic checks entitlement when you install.
 
-Entries merge by Epic AppName, with the local manifest taking precedence when both sources know the same game. Custom names, favorites, hidden flags, artwork, and play history survive refreshes. A malformed cache leaves the installed-game scan usable. The optional custom manifest folder in **Import games** scans that folder only.
+Entries merge by Epic AppName, with the local manifest taking precedence when both sources know the same game. Custom names, favorites, hidden flags, artwork, and play history survive refreshes. A malformed legacy catalog leaves the manifest scan usable. The optional custom manifest folder in **Import games** scans that folder only.
 
 **Play** opens the game via Epic’s registered launch protocol. **Install with Epic** opens Epic’s install flow for the selected app ID. Epic owns its install dialog, download, and progress, so The Launcher checks periodically after the handoff and marks the game installed after it finds a completed manifest. **Open Epic library** opens Epic’s library directly if the client’s per-game install dialog is unavailable.
 

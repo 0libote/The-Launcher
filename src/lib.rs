@@ -9,3 +9,6 @@ pub mod workspace;
 pub mod xbox;
 #[cfg(any(feature = "desktop", test))]
 mod xbox_account;
+
+#[cfg(feature = "desktop")]
+mod store_cache;

@@ -11,10 +11,10 @@ A personal game shelf with a Svelte 5 / TypeScript interface and a Tauri 2 / Rus
 - Browse matching Steam, Epic and Xbox copies on one card. Choose **Store copy** in game details to switch between them, or turn on **Show store copies separately**. Refreshes summarize additions and installation changes.
 - Catalogue physical and retro games with a platform and media format. Browse **Physical** or search for a system or format. These records need no executable.
 - Add and edit executable entries, arguments, working directories, tags, and series. Favorite, hide, restore, or remove entries without deleting game files.
-- On Windows, The Launcher discovers installed Epic and Xbox games automatically. Sync Xbox purchases through Microsoft sign-in, or browse the local Epic library and regional PC Game Pass catalogs. Game entries open the store’s install flow, and refreshes preserve custom titles, favorites, and covers.
+- On Windows, The Launcher reads installed games and cached PC ownership from the Epic and Xbox apps, including games you have never installed. Sync Xbox purchases through Microsoft sign-in, or browse the local Epic library and regional PC Game Pass catalogs. Game entries open the store’s install flow, and refreshes preserve custom titles, favorites, and covers.
 - Import installed Steam games, with an optional session-only API key for your Steam account library.
 - Launch through the executable or the correct store client. Known uninstalled Steam entries request installation, without recording a played timestamp.
-- Match games to Steam metadata and fill missing covers in bulk. Preview ranked SteamGridDB artwork, choose local PNG/JPEG covers or use generated art. Clean unused downloaded images in **Preferences → Library & backups**.
+- Use Epic and Xbox store details and covers, automatically match unique Steam titles, and fill missing covers in bulk. Preview ranked SteamGridDB artwork, choose local PNG/JPEG covers or use generated art. Clean unused downloaded images in **Preferences → Library & backups**.
 - Change named layouts, colors, cover sizes, navigation/details placement, and default view in **Preferences**. Changes preview live; Cancel restores the previous appearance.
 - Export and restore a validated backup of library entries, workspace, and metadata preferences. Game files and artwork files are not included.
 - Browse with keyboard controls, a controller, or the mouse. The responsive browser layout prepares the interface for a later mobile catalogue; it is not a server implementation.

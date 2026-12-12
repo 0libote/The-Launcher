@@ -20,7 +20,9 @@
       : null,
   );
   $effect(() => {
-    const path = game.cover;
+    const path =
+      game.cover ??
+      (!game.metadata.generated_cover && game.metadata.store_cover);
     const node = element;
     localUrl = null;
     if (!node || !path || !desktop || url) return;
@@ -35,7 +37,10 @@
         if (loaded || !entries.some((entry) => entry.isIntersecting)) return;
         loaded = true;
         coverThumbnail($state.snapshot(game)).then((value) => {
-          if (alive) localUrl = value;
+          if (alive) {
+            localUrl = value;
+            failed = !value;
+          }
         });
         observer.disconnect();
       },

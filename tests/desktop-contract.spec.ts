@@ -419,3 +419,77 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
     args: { store: 'Xbox' },
   });
 });
+
+test('automatic metadata continues after an unmatched Epic title without a Steam ID', async ({
+  page,
+}) => {
+  await page.addInitScript(
+    ({ base, workspace, settings }) => {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Windows' });
+      const games = ['Unknown', 'Second'].map((name) => ({
+        ...base,
+        name,
+        cover: null,
+        installed: false,
+        metadata: { ...base.metadata, description: '', steam_app_id: null },
+        target: {
+          kind: 'epic',
+          app_name: name,
+          catalog_namespace: 'games',
+          catalog_item_id: name,
+        },
+      }));
+      const jobs: { handle: string; app_id: number | null }[] = [];
+      Object.assign(window, {
+        jobs,
+        __TAURI_INTERNALS__: {
+          async invoke(name: string, args: any) {
+            switch (name) {
+              case 'library_load':
+                return structuredClone(games);
+              case 'workspace_load':
+                return workspace;
+              case 'settings_load':
+                return settings;
+              case 'startup_warnings':
+                return [];
+              case 'import_epic':
+              case 'import_xbox':
+                return { warnings: [] };
+              case 'import_game_pass':
+                return false;
+              case 'metadata_fetch': {
+                jobs.push(args.input);
+                const game = games.find(
+                  (g) => 'epic:' + g.name.toLowerCase() === args.input.handle,
+                )!;
+                if (game.name === 'Unknown')
+                  return {
+                    game: structuredClone(game),
+                    warnings: ['No unique Steam match.'],
+                  };
+                game.metadata.description = 'Found the second game';
+                return { game: structuredClone(game), warnings: [] };
+              }
+              default:
+                throw new Error('Unexpected command ' + name);
+            }
+          },
+        },
+      });
+    },
+    {
+      base: fixtureGames(1)[0],
+      workspace: defaultWorkspace(),
+      settings: defaultSettings(),
+    },
+  );
+  await page.goto('/');
+  await expect(page.getByText(/1 game needs review/)).toBeVisible();
+  expect(await page.evaluate(() => (window as any).jobs)).toEqual([
+    expect.objectContaining({ handle: 'epic:unknown', app_id: null }),
+    expect.objectContaining({ handle: 'epic:second', app_id: null }),
+  ]);
+  await page.getByRole('button', { name: 'Second', exact: true }).click();
+  await expect(page.getByText('Found the second game')).toBeVisible();
+});

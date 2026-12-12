@@ -143,7 +143,7 @@ describe('bulk cover fill queue', () => {
     metadata: emptyMetadata(),
     ...over,
   });
-  test('queues only visible Steam-linked games missing a cover', () => {
+  test('queues visible digital games missing a cover, including unlinked games', () => {
     const missing = game({ target: { kind: 'steam', app_id: 620 } });
     const linked = game({
       target: {
@@ -171,7 +171,7 @@ describe('bulk cover fill queue', () => {
       },
     });
     expect(coverFillQueue([missing, custom, hidden, unlinked, linked])).toEqual(
-      [missing, linked],
+      [missing, unlinked, linked],
     );
   });
   test('skips identities already waiting in the queue', () => {

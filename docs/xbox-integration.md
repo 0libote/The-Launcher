@@ -4,13 +4,17 @@ On Windows, saved games appear immediately while The Launcher scans local Xbox i
 
 ## Xbox purchases
 
+The default scan opens the Xbox app's local `AsyncCache.db` read-only. It reads product summaries and active permanent entitlements, excluding trials, shared access, subscription access and add-ons. On startup and manual refresh, uncertain PC support is checked against Microsoft's public product catalog by product ID. Console-only packages stay out of the PC shelf. A package in the catalog does not guarantee that an older product is still supported.
+
+Cache imports are additive. They cannot prove a complete or current account library and never clear prior purchases. Open the Xbox app to refresh its cache or use the signed-in sync below. Signed-in sync reconciles ownership against the returned PC games.
+
 On Windows, choose **Xbox → Sync Xbox purchases** and approve the code on Microsoft's sign-in page. The Launcher imports active PC purchases, including games you have never installed, and merges installed matches by product ID or package family. Choose **Install with Xbox** on an uninstalled purchase. Run the same action to update the saved purchase list. The import keeps account credentials in memory for that run and saves the game entries for offline browsing. It uses the Store collection route from [Xbox Owned Library](https://github.com/sharkusmanch/playnite-xbox-owned-library), which relies on an undocumented Microsoft endpoint and can change independently of The Launcher.
 
 ## Xbox installs
 
 The Launcher discovers Store-signed packages for the current Windows user with a registered Start menu app and evidence of a game installation in Gaming Services or a `MicrosoftGame.config` manifest. It uses the registered Windows app ID and the localized Start menu name. Games launch through `shell:AppsFolder\<PackageFamilyName>!<AppId>`. This covers modern Xbox PC titles and avoids adding unrelated Store apps. Older packages without these game markers can still require manual addition. Existing library entries keep their edits and history.
 
-A previously discovered game opens its Microsoft Store page by product ID when the manifest provides a StoreId. Package family is the fallback for older titles. A matched Game Pass entry opens its product page in Xbox. **Open Microsoft Store library** opens the signed-in Store library, including purchases that have never been installed on this PC. Playnite’s built-in Xbox integration includes Game Pass titles from play history, including titles a subscription no longer covers.
+A previously discovered game opens its Microsoft Store page by product ID when the manifest provides a StoreId. A missing or all-zero ID uses a unique package family match. An unedited placeholder with the same local name can fold into a single matching catalog record. Edited copies are retained. A matched Game Pass entry opens its product page in Xbox. **Open Microsoft Store library** opens the signed-in Store library, including purchases that have never been installed on this PC. Playnite’s built-in Xbox integration includes Game Pass titles from play history, including titles a subscription no longer covers.
 
 ## PC Game Pass
 
