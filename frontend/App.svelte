@@ -440,14 +440,14 @@
       xboxSignInCode = code;
       xboxSignInMessage = '';
       const before = library.games;
-      const [count, times] = await command<[number, number]>(
+      const [count, times, warning] = await command<[number, number, string]>(
         'xbox_owned_finish',
         { code },
       );
       if (attempt !== xboxSignInGeneration) return;
       await reloadLibrary();
       fillStoreGames('Xbox', false);
-      xboxSignInMessage = `Synced ${count} Xbox ${count === 1 ? 'purchase' : 'purchases'} · ${refreshSummary(before, library.games, 'Xbox')} · ${times ? 'Playtime synced for ' + times + (times === 1 ? ' game' : ' games') : 'No playtime returned'}`;
+      xboxSignInMessage = `Synced ${count} Xbox ${count === 1 ? 'purchase' : 'purchases'} · ${refreshSummary(before, library.games, 'Xbox')} · ${times ? 'Playtime synced for ' + times + (times === 1 ? ' game' : ' games') : warning || 'No matching Xbox titles'}${times && warning ? ' · ' + warning : ''}`;
     } catch (error) {
       if (attempt === xboxSignInGeneration) xboxSignInMessage = String(error);
     } finally {

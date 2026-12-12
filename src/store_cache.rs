@@ -58,6 +58,14 @@ impl Cache {
         Ok(())
     }
 
+    pub fn activity_titles(&self) -> HashSet<String> {
+        self.title_ids
+            .values()
+            .filter(|id| id.parse::<u32>().is_ok_and(|n| n > 0))
+            .cloned()
+            .collect()
+    }
+
     pub fn apply_history(
         &self,
         library: &mut Library,

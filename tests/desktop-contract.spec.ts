@@ -307,7 +307,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
                           last_launched: null,
                         },
                       ];
-                      resolve([1, 0]);
+                      resolve([1, 0, 'Xbox playtime returned HTTP 403']);
                     },
                   });
                 });
@@ -420,6 +420,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
     (window as unknown as { approveXboxSignIn(): void }).approveXboxSignIn(),
   );
   await expect(page.getByText('Synced 1 Xbox purchase')).toBeVisible();
+  await expect(page.getByText(/Xbox playtime returned HTTP 403/)).toBeVisible();
   await page
     .getByRole('button', { name: 'Uninstalled purchase', exact: true })
     .click();

@@ -16,7 +16,7 @@ On Windows, choose **Xbox → Sync Xbox purchases** and approve the code on Micr
 
 The Xbox app cache supplies features, content ratings, recent cloud play dates and achievement counts where available. Achievement imports require a single local profile and use only its records.
 
-**Sync Xbox purchases** also requests title history and MinutesPlayed from Xbox Live during the same sign-in. Matching uses Store product IDs and Xbox title IDs. Missing stats keep existing playtime, and an unavailable history service does not prevent purchase sync. Activity alone never adds purchases. Use **Most played** to sort by reported time. An unavailable value means no total is recorded for that copy.
+**Sync Xbox purchases** also requests title history and MinutesPlayed from Xbox Live during the same sign-in. The stats request includes games without a last-played date. If title history is empty or unavailable, the launcher can still request time for Xbox title IDs found locally for purchases, installations and games with cached achievements. Matching uses Store product IDs and Xbox title IDs. The sync result distinguishes service errors, missing minutes and unmatched results. Missing stats keep existing playtime, and an unavailable history service does not prevent purchase sync. Activity alone never adds purchases. Use **Most played** to sort by reported time. An unavailable value means no total is recorded for that copy.
 
 ## Xbox installs
 

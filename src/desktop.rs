@@ -2832,7 +2832,7 @@ mod bridge {
         code: String,
         market: String,
         language: String,
-    ) -> Result<(usize, usize), String> {
+    ) -> Result<(usize, usize, String), String> {
         let sign_in = state
             .xbox_sign_in
             .lock()
@@ -2841,10 +2841,37 @@ mod bridge {
             .filter(|sign_in| sign_in.user_code() == code)
             .cloned()
             .ok_or_else(|| "Start Xbox sign-in again".to_owned())?;
+        let mut candidates: std::collections::HashSet<_> = snapshot(&state)?
+            .0
+            .games
+            .into_iter()
+            .filter_map(|game| match game.target {
+                Target::XboxStore {
+                    product_id,
+                    account_owned,
+                    ..
+                } if account_owned
+                    || game.installed == Some(true)
+                    || game.metadata.achievements.is_some() =>
+                {
+                    Some(product_id.to_ascii_uppercase())
+                }
+                Target::Xbox {
+                    product_id: Some(product_id),
+                    ..
+                } => Some(product_id.to_ascii_uppercase()),
+                _ => None,
+            })
+            .collect();
         let pending = sign_in.clone();
         let imported = tauri::async_runtime::spawn_blocking(move || {
             let market = game_pass::market_from_system(market);
-            pending.import(&market, &language)
+            pending.import(&market, &language, |products| {
+                candidates.extend(products.iter().map(|p| p.id.clone()));
+                store_cache::catalog_details(candidates)
+                    .unwrap_or_default()
+                    .activity_titles()
+            })
         })
         .await;
         let mut current = state.xbox_sign_in.lock().await;
@@ -2858,6 +2885,8 @@ mod bridge {
         let (products, history) = imported.map_err(fail)?.map_err(fail)?;
         let count = products.len();
         let settings = settings_load(state.clone())?;
+        let mut messages = history.warnings.clone();
+        let returned = history.seconds.len();
         let (_, updated) = persist_library_result(&state, move |library| {
             merge_xbox_purchases(library, products)?;
             let ids = library
@@ -2877,7 +2906,12 @@ mod bridge {
             Ok(details.apply_history(library, &history))
         })
         .await?;
-        Ok((count, updated))
+        if updated == 0 && returned > 0 {
+            messages.push(format!(
+                "Xbox returned {returned} playtimes but none matched this library"
+            ));
+        }
+        Ok((count, updated, messages.join(". ")))
     }
 
     #[tauri::command]
