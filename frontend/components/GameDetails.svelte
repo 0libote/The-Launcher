@@ -1,6 +1,12 @@
 <script lang="ts">
   import type { Game } from '../lib/model';
-  import { gameAction, isLaunchable, lastPlayed, source } from '../lib/model';
+  import {
+    gameAction,
+    gamePassPlans,
+    isLaunchable,
+    lastPlayed,
+    source,
+  } from '../lib/model';
   import ArtworkImage from './ArtworkImage.svelte';
   import Cover from './Cover.svelte';
   import Button from './ui/button.svelte';
@@ -86,7 +92,13 @@
       : 'Physical copies cannot be launched'}
     onclick={play}><Icon name={action.icon} />{action.label}</Button
   >
-  {#if game.target.kind === 'game_pass'}<p class="field-hint">
+  {#if game.target.kind === 'xbox_store' && game.target.game_pass && game.target.game_pass_plans?.length}
+    <p class="field-hint">
+      Listed on {game.target.game_pass_plans
+        .map((plan) => gamePassPlans[plan])
+        .join(', ')}. Xbox checks your subscription.
+    </p>
+  {:else if game.target.kind === 'game_pass'}<p class="field-hint">
       Catalog listing only. The Xbox app checks your subscription and whether
       this game is available on your plan.
     </p>{/if}

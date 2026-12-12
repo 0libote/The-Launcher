@@ -1,7 +1,6 @@
 pub mod desktop;
 pub mod epic;
 pub mod game_pass;
-pub mod gamepass;
 pub mod launch;
 pub mod library;
 pub mod metadata;

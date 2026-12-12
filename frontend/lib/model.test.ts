@@ -15,6 +15,34 @@ import {
 } from './model';
 import { fixtureGames } from './fixtures';
 describe('library browsing', () => {
+  test('legacy listings cannot duplicate a store listing or bypass a plan filter', () => {
+    const [base] = fixtureGames(1);
+    const legacy: Game = {
+      ...base,
+      target: { kind: 'game_pass', product_id: '9p8lr42ptrgj' },
+    };
+    const synced: Game = {
+      ...base,
+      target: {
+        kind: 'xbox_store',
+        product_id: '9P8LR42PTRGJ',
+        game_pass: true,
+        package_id: null,
+        package_families: [],
+        game_pass_plans: ['pc'],
+      },
+    };
+    expect(filterGames([legacy], 'Game Pass', '', 'name')).toEqual([legacy]);
+    expect(filterGames([legacy], 'Game Pass', '', 'name', false, 'pc')).toEqual(
+      [],
+    );
+    expect(filterGames([legacy, synced], 'Game Pass', '', 'name')).toEqual([
+      synced,
+    ]);
+    expect(filterGames([legacy, synced], 'All games', '', 'name')).toEqual([
+      legacy,
+    ]);
+  });
   test('combines collection, search, and installation without changing source data', () => {
     const games = fixtureGames();
     games[0].hidden = true;

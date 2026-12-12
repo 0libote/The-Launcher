@@ -86,6 +86,7 @@ export async function command<T = unknown>(
       result = await native('import_game_pass', {
         market: locale.maximize().region ?? 'US',
         language: locale.baseName,
+        marketOverride: args.market || null,
         force: args.force ?? false,
       });
       break;
@@ -162,12 +163,6 @@ export async function command<T = unknown>(
       break;
     case 'import_games': {
       const source = args.source as string;
-      if (source === 'gamepass') {
-        result = await native('import_gamepass', {
-          market: args.market ?? 'GB',
-        });
-        break;
-      }
       const input =
         source === 'steam'
           ? {

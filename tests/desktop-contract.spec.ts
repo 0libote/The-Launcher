@@ -237,6 +237,7 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
               case 'artwork_thumbnail':
                 return null;
               case 'import_game_pass':
+                if (args.force) return true;
                 return new Promise((resolve) => {
                   Object.assign(window, {
                     finishCatalog() {
@@ -323,6 +324,20 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
     exact: true,
   });
   await expect(catalogGame).toBeVisible();
+  await page.getByRole('button', { name: 'Import games' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog
+    .getByRole('combobox', { name: 'Library', exact: true })
+    .selectOption('Game Pass');
+  await dialog
+    .getByRole('combobox', { name: 'Catalog market' })
+    .selectOption('DE');
+  await dialog.getByRole('button', { name: 'Import library' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(catalogGame).toHaveCount(1);
+  await page
+    .getByRole('button', { name: 'Refresh library', exact: true })
+    .click();
   await page
     .getByRole('combobox', { name: 'Plan', exact: true })
     .selectOption('essential');
@@ -331,6 +346,9 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
     .getByRole('combobox', { name: 'Plan', exact: true })
     .selectOption('pc');
   await catalogGame.click();
+  await expect(
+    page.getByText(/Listed on PC Game Pass, Ultimate/),
+  ).toBeVisible();
   await page
     .getByRole('button', { name: 'Install with Xbox', exact: true })
     .click();
@@ -384,6 +402,15 @@ test('Windows tracks Game Pass installs and shows newly synced Xbox purchases', 
       'game_launch',
     ]),
   );
+  expect(
+    calls
+      .filter((call) => call.name === 'import_game_pass')
+      .map((call) => call.args),
+  ).toEqual([
+    expect.objectContaining({ marketOverride: null, force: false }),
+    expect.objectContaining({ marketOverride: 'DE', force: true }),
+    expect.objectContaining({ marketOverride: 'DE', force: true }),
+  ]);
   expect(calls.filter((call) => call.name === 'game_launch')).toEqual([
     { name: 'game_launch', args: { handle: 'xbox-store:9P8LR42PTRGJ' } },
   ]);

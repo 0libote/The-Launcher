@@ -7,7 +7,11 @@ export default defineConfig({
     headless: true,
     viewport: { width: 1280, height: 800 },
     launchOptions: {
-      executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
+      ...(process.env.CHROMIUM_PATH
+        ? { executablePath: process.env.CHROMIUM_PATH }
+        : process.platform === 'win32'
+          ? { channel: 'msedge' }
+          : { executablePath: '/usr/bin/chromium' }),
       args: ['--no-sandbox'],
     },
   },

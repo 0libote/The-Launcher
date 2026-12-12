@@ -1,0 +1,8 @@
+# Vite handles web changes. Keep the native process and store scans alive.
+/frontend/
+/tests/
+/docs/
+/test-results/
+/playwright-report/
+/dist/
+/playwright.config.ts

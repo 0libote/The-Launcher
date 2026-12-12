@@ -291,8 +291,26 @@ export function filterGames(
   gamePassPlan: GamePassPlan | 'all' = 'all',
 ): Game[] {
   const term = query.trim().toLocaleLowerCase();
+  // A pre-merge library can contain both manual and synced listings.
+  const storeIds =
+    collection === 'Game Pass'
+      ? new Set(
+          games.flatMap(({ target }) =>
+            target.kind === 'xbox_store'
+              ? [target.product_id.toUpperCase()]
+              : [],
+          ),
+        )
+      : null;
   const result = games.filter((game) => {
     if (collection === 'Hidden' ? !game.hidden : game.hidden) return false;
+    if (
+      game.target.kind === 'game_pass' &&
+      storeIds &&
+      (gamePassPlan !== 'all' ||
+        storeIds.has(game.target.product_id.toUpperCase()))
+    )
+      return false;
     if (collection === 'Favorites' && !game.favorite) return false;
     if (collection === 'Recently played' && !game.last_launched) return false;
     if (

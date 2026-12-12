@@ -19,7 +19,7 @@ bun run build                # Native release + Windows NSIS installer on Window
 
 `cargo test --lib` and default Cargo checks need no GUI packages. The desktop binary requires `--features desktop`; release binaries also enable `custom-protocol` so assets are embedded rather than depending on Vite. `tauri.conf.json` enables it for Tauri CLI commands. Run `cargo clippy --features desktop --all-targets -- -D warnings` and `cargo test --features desktop --all-targets` on a machine with native prerequisites. Use `cargo build --features desktop,custom-protocol --release` for an executable without installer bundling.
 
-Browser tests use `CHROMIUM_PATH` or the system Chromium at `/usr/bin/chromium`; on other hosts set the environment variable to an installed Chromium executable. They launch an isolated test browser and reuse/start Vite. Install a supported Chromium browser before running them. They never use your real library. Mocked IPC tests verify frontend wiring, not native IPC execution.
+Browser tests use `CHROMIUM_PATH` when set, otherwise Microsoft Edge on Windows or `/usr/bin/chromium` on Linux. They launch an isolated test browser and reuse/start Vite. Install a supported Chromium browser before running them. They never use your real library. Mocked IPC tests verify frontend wiring, not native IPC execution.
 
 ## UI system
 
@@ -64,6 +64,8 @@ For production measurements, first run `bun run build:web`, then `bunx vite prev
 Always commit as `0libote <79215282+0libote@users.noreply.github.com>`. Check both Git config fields before the first commit in a fresh environment and stop if either differs. Never commit as T3 Code or `t3@t3code.local`.
 
 ### Library regression checks on Windows
+
+- Import Game Pass with a specific market, refresh and reopen. Check that each product appears once on the Game Pass shelf, plan filters match the details panel and Windows region can be restored.
 
 - Resize, maximize and reopen the launcher. Restore the normal window on a smaller display. Check a sorted collection scrolled beyond the first 80 cards.
 - Check a shared title on two stores. Switch copies and confirm that Play or Install goes to the chosen store. Finish an installation, refresh and verify the counts.

@@ -119,7 +119,14 @@
   });
   let dataPath = $state('');
   let importSource = $state('Steam');
-  let gamePassMarket = $state('GB');
+  const marketKey = 'launcher-game-pass-market';
+  let savedMarket = localStorage.getItem(marketKey) ?? '';
+  let gamePassMarket = $state(savedMarket);
+  function openImport() {
+    gamePassMarket = savedMarket;
+    modal = 'import';
+    warnings = [];
+  }
   let importRoot = $state('');
   let accountId = $state('');
   let apiKey = $state('');
@@ -278,6 +285,18 @@
       );
       if (match) selectedKey = identity(match);
     }
+    if (
+      target?.kind === 'game_pass' &&
+      !next.games.some((game) => identity(game) === selectedKey)
+    ) {
+      const match = next.games.find(
+        (game) =>
+          game.target.kind === 'xbox_store' &&
+          game.target.product_id.toUpperCase() ===
+            target.product_id.toUpperCase(),
+      );
+      if (match) selectedKey = identity(match);
+    }
     library = next;
   }
 
@@ -318,14 +337,17 @@
       appliedLibraryGeneration = generation;
     }
   }
+  async function refreshCatalog(force: boolean, market: string) {
+    if (await command<boolean>('refresh_game_pass', { force, market }))
+      await reloadLibrary();
+  }
   async function refreshStore(store: Store, force = false) {
     if (storeScanning[store]) return;
     storeScanning[store] = true;
     const before = library.games;
     try {
       if (store === 'Game Pass') {
-        if (await command<boolean>('refresh_game_pass', { force }))
-          await reloadLibrary();
+        await refreshCatalog(force, savedMarket);
         storeMessage[store] = refreshSummary(before, library.games, store);
       } else {
         const result = await command<{ warnings: string[] }>('import_games', {
@@ -583,9 +605,28 @@
         throw new Error('Open the desktop app to scan your installed games.');
       const before = library.games;
       const store = importSource;
+      if (store === 'Game Pass') {
+        if (storeScanning[store]) return;
+        const market = gamePassMarket;
+        storeScanning[store] = true;
+        try {
+          await refreshCatalog(true, market);
+          savedMarket = market;
+          localStorage.setItem(marketKey, market);
+          storeMessage[store] = refreshSummary(before, library.games, store);
+          status = store + ' - ' + storeMessage[store];
+          apiKey = '';
+          if (modal === 'import' && generation === modalGeneration) {
+            modal = null;
+            chooseCollection(store);
+          }
+        } finally {
+          storeScanning[store] = false;
+        }
+        return;
+      }
       const result = await command<{ warnings: string[] }>('import_games', {
-        source: store === 'Game Pass' ? 'gamepass' : store.toLowerCase(),
-        market: gamePassMarket,
+        source: store.toLowerCase(),
         root: importRoot || null,
         accountId: accountId || null,
         apiKey: apiKey || null,
@@ -1111,13 +1152,8 @@
         Your collection <span>/</span> <strong>{collection}</strong>
       </div>
       <div class="topbar-actions">
-        <Button
-          variant="secondary"
-          class="import-button"
-          onclick={() => {
-            modal = 'import';
-            warnings = [];
-          }}><Icon name="download" />Import games</Button
+        <Button variant="secondary" class="import-button" onclick={openImport}
+          ><Icon name="download" />Import games</Button
         ><Button onclick={() => (modal = 'add')}
           ><Icon name="plus" />Add game</Button
         >
@@ -1328,7 +1364,7 @@
                   }}>Show all games</Button
                 >{:else}<Button onclick={() => (modal = 'add')}
                   ><Icon name="plus" />Add your first game</Button
-                ><Button variant="secondary" onclick={() => (modal = 'import')}
+                ><Button variant="secondary" onclick={openImport}
                   >Import a library</Button
                 >{/if}
             </div>
@@ -1600,23 +1636,23 @@
           bind:value={importSource}
           onchange={() => (importRoot = '')}
           ><option>Steam</option><option>Epic</option><option>Xbox</option
-          ><option>Game Pass</option></select
+          >{#if windowsDesktop}<option>Game Pass</option>{/if}</select
         ></label
       >
       {#if importSource === 'Game Pass'}<label
           >Catalog market<select bind:value={gamePassMarket}
-            ><option value="GB">United Kingdom</option><option value="US"
-              >United States</option
-            ><option value="CA">Canada</option><option value="AU"
-              >Australia</option
-            ><option value="DE">Germany</option><option value="FR"
-              >France</option
-            ></select
+            ><option value="">Windows region</option><option value="GB"
+              >United Kingdom</option
+            ><option value="US">United States</option><option value="CA"
+              >Canada</option
+            ><option value="AU">Australia</option><option value="DE"
+              >Germany</option
+            ><option value="FR">France</option></select
           ></label
         >
         <p class="field-hint">
-          Public PC Game Pass catalog. Xbox checks your plan and availability
-          when you open a title.
+          Future Game Pass refreshes use this market. Xbox checks your plan and
+          availability when you open a title.
         </p>{:else if importSource !== 'Xbox'}<label
           >{importSource === 'Epic' ? 'Manifest folder' : 'Library folder'}
           <div class="input-action">
@@ -1656,7 +1692,9 @@
             modal = null;
             apiKey = '';
           }}>Cancel</Button
-        ><Button disabled={pending > 0}
+        ><Button
+          disabled={pending > 0 ||
+            (importSource === 'Game Pass' && storeScanning['Game Pass'])}
           >{pending ? 'Importing…' : 'Import library'}</Button
         >
       </div>

@@ -938,49 +938,31 @@ fn upsert_xbox_store_products(
             };
             continue;
         }
+        let target = Target::XboxStore {
+            product_id: product.id.clone(),
+            package_id: None,
+            package_families: product.package_families,
+            game_pass: false,
+            account_owned: false,
+            game_pass_plans: Vec::new(),
+        };
+        // Upgrade a legacy listing only when no store or installed copy matched.
+        if let Some(game) = library.games.iter_mut().find(|game| {
+            matches!(&game.target, Target::GamePass { product_id } if product_id.eq_ignore_ascii_case(&product.id))
+        }) {
+            game.target = target;
+            continue;
+        }
         library.add(Game {
             metadata: Default::default(),
             name: product.name,
-            target: Target::XboxStore {
-                product_id: product.id,
-                package_id: None,
-                package_families: product.package_families,
-                game_pass: false,
-                account_owned: false,
-                game_pass_plans: Vec::new(),
-            },
+            target,
             favorite: false,
             last_launched: None,
             cover: None,
             installed: Some(false),
             hidden: false,
         })?;
-        added += 1;
-    }
-    Ok(added)
-}
-
-pub fn merge_gamepass_import(library: &mut Library, imported: Vec<Game>) -> Result<usize> {
-    let mut added = 0;
-    for game in imported {
-        let handle = game.handle();
-        if let Some(existing) = library
-            .games
-            .iter_mut()
-            .find(|entry| entry.handle() == handle)
-        {
-            existing.installed = Some(false);
-            existing
-                .metadata
-                .tags
-                .retain(|tag| !tag.starts_with("Game Pass ("));
-            existing.metadata.tags.extend(game.metadata.tags);
-            if existing.metadata.publishers.is_empty() {
-                existing.metadata.publishers = game.metadata.publishers;
-            }
-            continue;
-        }
-        library.add(game)?;
         added += 1;
     }
     Ok(added)
@@ -1566,6 +1548,16 @@ mod tests {
         assert_eq!(library.games[0].handle(), handle);
         assert_eq!(library.games.len(), 1);
 
+        let mut legacy = library.clone();
+        legacy.games[0].target = Target::GamePass {
+            product_id: product_id.to_ascii_lowercase(),
+        };
+        assert_eq!(merge_game_pass(&mut legacy, catalog()).unwrap(), 0);
+        assert_eq!(legacy.games.len(), 1);
+        assert_eq!(legacy.games[0].handle(), handle);
+        assert!(legacy.games[0].favorite);
+        assert_eq!(legacy.games[0].name, "Custom title");
+
         let mut fresh = Library::default();
         merge_game_pass(&mut fresh, catalog()).unwrap();
         assert_eq!(fresh.games[0].installed, Some(false));
@@ -1962,7 +1954,6 @@ pub use bridge::*;
 #[cfg(feature = "desktop")]
 mod bridge {
     use super::*;
-    use crate::gamepass;
     use crate::launch::LaunchPlan;
     use std::{
         fs,
@@ -2595,6 +2586,7 @@ mod bridge {
         market: String,
         language: String,
         force: bool,
+        market_override: Option<String>,
     ) -> Result<bool, String> {
         let cache_file = state.paths.data_dir.join("game-pass-plan-catalog.txt");
         let known_products: std::collections::HashSet<_> = state
@@ -2611,7 +2603,13 @@ mod bridge {
             .collect();
         let cache_path = cache_file.clone();
         let fetched = tauri::async_runtime::spawn_blocking(move || -> Result<_> {
-            let market = game_pass::market_from_system(market);
+            let market = match market_override {
+                Some(code) if code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) => {
+                    code
+                }
+                Some(_) => bail!("Invalid Game Pass market"),
+                None => game_pass::market_from_system(market),
+            };
             let cache_key = format!("{market}/{language}");
             let same_market =
                 !force && fs::read_to_string(&cache_path).is_ok_and(|value| value == cache_key);
@@ -2661,40 +2659,6 @@ mod bridge {
             .await
             .map_err(fail)?
             .map_err(|error| format!("Cannot open the {store} library: {error}"))
-    }
-
-    #[tauri::command]
-    pub async fn import_gamepass(
-        state: State<'_, AppState>,
-        market: String,
-    ) -> Result<ImportReport, String> {
-        let imported = tauri::async_runtime::spawn_blocking(move || gamepass::import(&market))
-            .await
-            .map_err(|error| format!("Background task failed: {error}"))?
-            .map_err(fail)?;
-        let _write = state.write_gate.lock().await;
-        let (snapshot, paths) = snapshot(&state)?;
-        let (next, added) =
-            tauri::async_runtime::spawn_blocking(move || -> Result<(Library, usize)> {
-                let mut next = snapshot;
-                let added = merge_gamepass_import(&mut next, imported)?;
-                next.save(&paths.library)?;
-                Ok((next, added))
-            })
-            .await
-            .map_err(|error| format!("Background task failed: {error}"))?
-            .map_err(fail)?;
-        let total = next.games.len();
-        state
-            .inner
-            .lock()
-            .map_err(|_| "Application state is unavailable".to_string())?
-            .library = next;
-        Ok(ImportReport {
-            added,
-            warnings: vec![],
-            total,
-        })
     }
 
     // --- Metadata ---
