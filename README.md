@@ -4,11 +4,20 @@ A personal game shelf with a Svelte 5 / TypeScript interface and a Tauri 2 / Rus
 
 **Status: desktop rewrite implemented; Windows runtime and installer validation remain.** The previous Rune renderer has been replaced. Existing schema-1 library data and its location are retained. This is not yet a signed, release-ready distribution.
 
+## Using the unified library
+
+- **Continue playing** on All games shows up to four installed, playable games with recorded launch dates. Select a title to feature it, then choose Play or Details. Click the section heading to collapse it. List view keeps this area hidden.
+- **Filters** combines multiple platforms with genre, tag, favorite status, availability and recorded play history. Search also matches developers, publishers and series. Select a tag such as Co-op, choose Installed, name the collection and click **Save collection**. Matching games appear automatically. Open Filters again to update, rename or remove the collection without deleting any games.
+- **Right-click** a card or focus it and press **Shift+F10** to play, install, manage artwork, edit metadata or choose a store copy. In Details, select **Prefer this copy on this device** to change the default for that title. An explicit selection takes priority. Only copies matching the active filters participate.
+- On Windows, the refresh icon next to **Import games** opens **Refresh game libraries**. Refresh one source or all four. Steam scans auto-detected local folders, Epic and Xbox check local installs and caches, and Game Pass refreshes the current market. Use Import games for custom paths and Steam account imports. Use the Xbox shelf to sign in and sync purchases.
+
+Saved collections, preferred copies and the collapsed state are device-specific browsing preferences. They stay out of library backups. The demo keeps them in the current tab.
+
 ## What you can do
 
 - Browse grid, list, and shelf views; search titles, genres, and tags; filter favorites, recently played, installed games, and stores.
-- Resume the last collection, sort, Installed filter, selection, scroll position and desktop window size. Searches and open dialogs reset on startup.
-- Browse matching Steam, Epic and Xbox copies on one card. Choose **Store copy** in game details to switch between them, or turn on **Show store copies separately**. Refreshes summarize additions and installation changes.
+- Resume the last collection, sort, Installed filter, selection, scroll position and desktop window size. Unsaved searches and open dialogs reset on startup.
+- Browse matching Steam, Epic and Xbox copies on one card. Choose **Store copy** in game details to switch between them, or turn on **Separate copies**. Refreshes summarize additions and installation changes.
 - Catalogue physical and retro games with a platform and media format. Browse **Physical** or search for a system or format. These records need no executable.
 - Add and edit executable entries, arguments, working directories, tags, and series. Favorite, hide, restore, or remove entries without deleting game files.
 - On Windows, The Launcher reads installed games and cached ownership from the Epic and Xbox apps, including games you have never installed. Sync Xbox purchases through Microsoft sign-in, or browse the local Epic library and regional PC and console Game Pass catalogs. Console-only games are browse-only. Uninstalled PC games open the store’s install flow, and refreshes preserve custom titles, favorites, and covers.

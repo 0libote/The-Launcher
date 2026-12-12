@@ -71,3 +71,18 @@ Always commit as `0libote <79215282+0libote@users.noreply.github.com>`. Check bo
 - Check a shared title on two stores. Switch copies and confirm that Play or Install goes to the chosen store. Finish an installation, refresh and verify the counts.
 - Add two physical copies of one title. Rename one, export and restore, then verify their individual formats and the absence of a launch action.
 - Fill missing covers with a mix of manually selected, hidden and unmatched entries. Confirm cleanup preserves referenced images, including hidden games and logos. Use a disposable library for cleanup tests.
+
+### Library layout checks
+
+- At 760 by 560, check sidebar scrolling, cover size in Grid and Shelf, and keyboard selection under the sticky header. List view omits the cover slider.
+- Set navigation to Right and game details to Side panel. Check filters, long titles and the close button on a game without background art. In dialog mode, check the store selector and scroll down to verify the close button stays accessible.
+- Preview Light and cancel, then save Light and reopen. Check that controls, scrollbars and dialogs match the saved theme.
+- Press Ctrl+K or / to select the search text. Down focuses the first result, Enter opens its details and Escape clears the query. Check that clearing with the mouse keeps focus in search.
+- Expand Launch options at minimum height. Save and Cancel should stay visible and validation messages should appear in view. In Preferences, check Left, Right, Home and End on the section tabs.
+
+### Unified library regression checks
+
+- Feature a different recently played game, check Details and collapse the section. Reopen and verify that it stays collapsed. Search and List view should leave the library grid or list unobstructed.
+- Save a collection with two platforms and a tag, then edit the tag on one game. Check that membership updates. Rename and remove the collection and verify that both games remain.
+- Open the card menu with right-click and Shift+F10. Prefer a non-installed copy, select a different game and reopen the first. Verify that Installed still limits choices to installed copies.
+- In a disposable Windows library, open Refresh game libraries and test each source and Refresh all. Check per-store counts and errors with one source unavailable. Steam should use local auto-detection without requiring an account key.

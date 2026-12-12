@@ -6,9 +6,7 @@ test('browse, search, favorite, hide, and restore entries', async ({
   await expect(page.locator('.game-card')).toHaveCount(12);
   await page.getByRole('textbox', { name: 'Search games' }).fill('portal');
   await expect(page.locator('.game-card')).toHaveCount(1);
-  await page
-    .getByRole('button', { name: 'Portal 2', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Portal 2', exact: true }).click();
   await page
     .getByRole('button', { name: 'Remove from favorites', exact: true })
     .click();
@@ -22,9 +20,7 @@ test('browse, search, favorite, hide, and restore entries', async ({
     page.getByRole('heading', { name: 'No games on this shelf' }),
   ).toBeVisible();
   await page.getByRole('button', { name: /^Hidden games/ }).click();
-  await page
-    .getByRole('button', { name: 'Portal 2', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Portal 2', exact: true }).click();
   await page
     .getByRole('button', { name: 'Restore to library', exact: true })
     .click();
@@ -99,9 +95,7 @@ test('mobile navigation and dialogs fit the viewport', async ({ page }) => {
   await expect(
     page.getByRole('heading', { name: 'Favorites', exact: true }),
   ).toBeVisible();
-  await page
-    .getByRole('button', { name: 'Portal 2', exact: true })
-    .click();
+  await page.getByRole('button', { name: 'Portal 2', exact: true }).click();
   await expect(
     page.getByRole('button', { name: 'Play game', exact: true }),
   ).toBeVisible();
@@ -184,4 +178,125 @@ test('controller resumes browsing after closing a preferences dialog', async ({
   await page.evaluate(() => {
     (window as any).__pad.connected = false;
   });
+});
+
+test('compact layouts keep cover sizing and side panel controls usable', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 870, height: 560 });
+  await page.goto('/?demo');
+  const size = page.getByRole('slider', { name: 'Cover size' });
+  await size.press('Home');
+  const cover = page.locator('.game-card .cover').first();
+  const small = await cover.boundingBox();
+  await size.press('End');
+  await expect
+    .poll(async () => (await cover.boundingBox())!.width)
+    .toBeGreaterThan(small!.width);
+  await page.getByLabel('List view').click();
+  await expect(size).toBeHidden();
+  await page.getByText('Preferences', { exact: true }).click();
+  await page.getByLabel('Navigation', { exact: true }).selectOption('right');
+  await page
+    .getByRole('combobox', { name: 'Game details' })
+    .selectOption('right');
+  await page.getByText('Save preferences', { exact: true }).click();
+  await expect(page.getByRole('status')).toHaveText('Preferences saved');
+  const rail = await page.locator('.navigation').boundingBox();
+  expect(rail!.x).toBeGreaterThan(600);
+  await page.locator('.game-card').first().click();
+  await expect(page.getByLabel('Installed', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('Close game details')).toBeInViewport();
+  await page.setViewportSize({ width: 801, height: 560 });
+  expect(
+    await page
+      .locator('.library-footer')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(801);
+  await page.getByLabel('Close game details').click();
+  await expect(page.locator('.detail-panel')).toHaveCount(0);
+});
+
+test('theme previews cancel cleanly and a saved preset survives reload', async ({
+  page,
+}) => {
+  await page.goto('/?demo');
+  const root = page.locator('html');
+  for (const action of ['Cancel', 'Save preferences']) {
+    await page.getByText('Preferences', { exact: true }).click();
+    await page.getByRole('button', { name: 'Light', exact: true }).click();
+    await expect(root).toHaveAttribute('data-theme', 'light');
+    await page.getByRole('button', { name: action, exact: true }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    if (action === 'Cancel')
+      await expect(root).toHaveAttribute('data-theme', 'dark');
+  }
+  await page.reload();
+  await expect(root).toHaveAttribute('data-theme', 'light');
+});
+
+test('search transfers focus to a result and clears without dropping focus', async ({
+  page,
+}) => {
+  await page.goto('/?demo');
+  const search = page.getByLabel('Search games');
+  await search.fill('portal');
+  await search.press('ArrowDown');
+  await expect(
+    page.getByRole('button', { name: 'Portal 2', exact: true }),
+  ).toBeFocused();
+  await page.keyboard.press('Control+k');
+  await expect(search).toBeFocused();
+  await page.keyboard.type('Celeste');
+  await search.press('Enter');
+  await expect(
+    page.getByRole('dialog').getByRole('heading', { name: 'Celeste' }),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await search.fill('absent title');
+  await page.getByLabel('Clear search').click();
+  await expect(search).toBeFocused();
+  await expect(page.locator('.game-card')).toHaveCount(12);
+});
+
+test('compact dialogs keep actions, validation and settings keyboard controls accessible', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 760, height: 560 });
+  await page.goto('/?demo');
+  await page.getByRole('button', { name: 'Add game', exact: true }).click();
+  const name = page.getByLabel('Game name');
+  await expect(name).toBeFocused();
+  await name.fill('  ');
+  await page.getByLabel('Executable', { exact: true }).fill('demo.exe');
+  await page.getByText('Launch options').click();
+  const save = page.getByRole('button', { name: 'Save game' });
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await save.click();
+  const alert = page.getByRole('dialog').getByRole('alert');
+  await expect(alert).toHaveText('Enter a game name.');
+  await expect(alert).toBeInViewport({ ratio: 0.99 });
+  const button = await save.boundingBox();
+  expect((await alert.boundingBox())!.y).toBeGreaterThanOrEqual(
+    button!.y + button!.height,
+  );
+  await page.keyboard.press('Escape');
+  await page.getByText('Preferences', { exact: true }).click();
+  await expect(
+    page.getByRole('button', { name: 'Save preferences' }),
+  ).toBeInViewport({ ratio: 1 });
+  await page.getByRole('tab', { name: 'Appearance' }).press('ArrowRight');
+  await expect(
+    page.getByRole('tab', { name: 'Metadata', selected: true }),
+  ).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(
+    page.getByRole('tab', { name: 'Library & backups', selected: true }),
+  ).toBeFocused();
 });

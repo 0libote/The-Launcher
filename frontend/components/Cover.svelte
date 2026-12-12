@@ -19,10 +19,10 @@
       ? game.cover
       : null,
   );
+  const path = $derived(
+    game.cover ?? (!game.metadata.generated_cover && game.metadata.store_cover),
+  );
   $effect(() => {
-    const path =
-      game.cover ??
-      (!game.metadata.generated_cover && game.metadata.store_cover);
     const node = element;
     localUrl = null;
     if (!node || !path || !desktop || url) return;
@@ -54,14 +54,14 @@
   });
   $effect(() => {
     url;
-    game.cover;
+    path;
     failed = false;
     loaded = false;
   });
   // Local art is still decoding: show a neutral shimmer, never the generated
   // stand-in, so nothing on screen pretends to be the cover.
   const waiting = $derived(
-    desktop && !failed && !url && !localUrl && !remote && !!game.cover,
+    desktop && !failed && !url && !localUrl && !remote && !!path,
   );
 </script>
 

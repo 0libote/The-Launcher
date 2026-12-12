@@ -1,9 +1,20 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
+  import { ContextMenu } from 'bits-ui';
   import Icon from './components/Icon.svelte';
   import Button from './components/ui/button.svelte';
   import Cover from './components/Cover.svelte';
   import Modal from './components/Modal.svelte';
+  import ShelfFilters from './components/ShelfFilters.svelte';
+  import {
+    emptyRules,
+    labels,
+    readPreferences,
+    readShelves,
+    shelfGames,
+    type Shelf,
+  } from './lib/shelves';
+  import ContinuePlaying from './components/ContinuePlaying.svelte';
   import GameEditor from './components/GameEditor.svelte';
   import GameDetails from './components/GameDetails.svelte';
   import ArtworkChoice from './components/ArtworkChoice.svelte';
@@ -44,6 +55,7 @@
     playtime,
     t3LightSkin,
     t3DarkSkin,
+    skinPreset,
     isLegacyDefaultSkin,
     type Collection,
     type Game,
@@ -80,28 +92,45 @@
   const stores: Collection[] = ['PC', 'Steam', 'Epic', 'Xbox', 'Physical'];
   if (windowsDesktop) stores.push('Game Pass');
   const browsingStorage = demo ? sessionStorage : localStorage;
-  const saved = readBrowsing(browsingStorage, [
+  const available: Collection[] = [
     ...collections.map((item) => item.name),
     ...stores,
     'Hidden',
-  ]);
+  ];
+  const saved = readBrowsing(browsingStorage, available);
+  let shelves = $state(readShelves(browsingStorage, available));
+  const initialShelf = untrack(() =>
+    shelves.find((s) => s.name === saved?.shelf),
+  );
+  let shelfName = $state(initialShelf?.name ?? '');
+  let rules = $state(
+    initialShelf ? $state.snapshot(initialShelf.rules) : emptyRules(),
+  );
+  let preferences = $state(readPreferences(browsingStorage));
+  const preferred = $derived(new Set(preferences));
   let separate = $state(saved?.separate ?? false);
-  let collection = $state<Collection>(saved?.collection ?? 'All games');
-  let query = $state('');
-  let sort = $state<Sort>(saved?.sort ?? 'name');
-  let xboxFilter = $state<XboxFilter>('all');
+  let collection = $state<Collection>(
+    initialShelf?.collection ?? saved?.collection ?? 'All games',
+  );
+  let query = $state(initialShelf?.query ?? '');
+  let sort = $state<Sort>(initialShelf?.sort ?? saved?.sort ?? 'name');
+  let xboxFilter = $state<XboxFilter>(initialShelf?.xboxFilter ?? 'all');
   let ownershipDate = $state('');
-  let installedOnly = $state(saved?.installedOnly ?? false);
+  let installedOnly = $state(
+    initialShelf?.installedOnly ?? saved?.installedOnly ?? false,
+  );
   const savedPlan = localStorage.getItem('launcher-game-pass-plan');
   let gamePassPlan = $state<GamePassPlan | 'all'>(
-    savedPlan && Object.hasOwn(gamePassPlans, savedPlan)
-      ? (savedPlan as GamePassPlan)
-      : 'all',
+    initialShelf?.gamePassPlan ??
+      (savedPlan && Object.hasOwn(gamePassPlans, savedPlan)
+        ? (savedPlan as GamePassPlan)
+        : 'all'),
   );
   let renderLimit = $state(80);
   let loadSentinel = $state<HTMLDivElement>();
   let selectedKey = $state<string | null>(saved?.selectedKey ?? null);
   let detailsOpen = $state(false);
+  let viewportWidth = $state(window.innerWidth);
   let mobileNav = $state(false);
   let loading = $state(true);
   let fatal = $state('');
@@ -113,6 +142,8 @@
     | 'add'
     | 'edit'
     | 'import'
+    | 'sync'
+    | 'filters'
     | 'settings'
     | 'metadata'
     | 'artwork'
@@ -148,8 +179,37 @@
   let imageKind = $state('cover');
   let searchInput: HTMLInputElement;
   let content: HTMLElement;
-  let grid = $state<HTMLDivElement>();
-  type Store = 'Epic' | 'Xbox' | 'Game Pass';
+  let grid = $state<HTMLDivElement | null>(null);
+  let menuOpen = $state(false);
+  let menuKey = $state('');
+  $effect(() => {
+    if (menuOpen && !menuGame) menuOpen = false;
+  });
+  function targetGame(event: MouseEvent | PointerEvent) {
+    const card = (event.target as Element)?.closest<HTMLElement>(
+      '[data-game-index]',
+    );
+    const game = card && rendered[Number(card.dataset.gameIndex)];
+    menuKey = game ? identity(game) : '';
+    if (!game && event.type === 'contextmenu') event.preventDefault();
+  }
+  function manageGame(game: Game, action: 'edit' | 'artwork' | 'metadata') {
+    selectedKey = identity(game);
+    if (action === 'metadata') openMetadata();
+    else {
+      if (action === 'artwork') imageChoices = [];
+      modal = action;
+    }
+  }
+  const syncStores = ['Steam', 'Epic', 'Xbox', 'Game Pass'] as const;
+  type Store = (typeof syncStores)[number];
+  const syncDescriptions: Record<Store, string> = {
+    Steam: 'Installed games in auto-detected Steam folders',
+    Epic: 'Local installs and the Epic library cache',
+    Xbox: 'Windows installs and cached purchases',
+    'Game Pass': 'Subscription catalog for your saved market',
+  };
+
   const activeStore = $derived(
     windowsDesktop &&
       (collection === 'Epic' ||
@@ -159,15 +219,29 @@
       : null,
   );
   let storeScanning = $state<Record<Store, boolean>>({
+    Steam: false,
     Epic: false,
     Xbox: false,
     'Game Pass': false,
   });
   let storeMessage = $state<Record<Store, string>>({
+    Steam: '',
     Epic: '',
     Xbox: '',
     'Game Pass': '',
   });
+  const syncBusy = $derived(syncStores.some((store) => storeScanning[store]));
+  let syncFailed = $state<Partial<Record<Store, boolean>>>({});
+  const syncCounts = $derived(
+    syncStores.map((store) => {
+      const games = filterGames(library.games, store, '', 'added');
+      return {
+        store,
+        total: games.length,
+        installed: games.filter((game) => game.installed).length,
+      };
+    }),
+  );
   let xboxSignInPending = $state(false);
   let xboxSignInCode = $state('');
   let xboxSignInMessage = $state('');
@@ -183,7 +257,8 @@
         `--${key}`,
         `rgb(${value.join(',')})`,
       );
-    document.documentElement.dataset.theme = effectiveAppearance;
+    document.documentElement.dataset.theme =
+      skinPreset(active.skin) ?? effectiveAppearance;
     // Mirrored on <html> (not just .app-shell) so fixed overlays teleported
     // to <body> by the dialog portal still match .has-titlebar rules.
     document.documentElement.classList.toggle('has-titlebar', desktop);
@@ -211,26 +286,59 @@
     );
   }
   const view = $derived(active.layout.view);
-  const filtered = $derived(
-    filterGames(
-      library.games,
-      collection,
-      query,
-      sort,
-      collection !== 'Physical' && collection !== 'Xbox' && installedOnly,
-      gamePassPlan,
-      xboxFilter,
-    ),
-  );
+  const current = $derived<Shelf>({
+    name: shelfName,
+    collection,
+    query,
+    sort,
+    installedOnly,
+    xboxFilter,
+    gamePassPlan,
+    rules,
+  });
+  const ruleLabels = $derived(labels(rules));
+  const filtered = $derived(shelfGames(library.games, current));
   const copies = $derived(groupCopies(filtered));
   const visible = $derived(
     separate || !copies.size
       ? filtered
-      : representatives(filtered, copies, selectedKey, sort),
+      : representatives(filtered, copies, selectedKey, sort, preferred),
+  );
+  let collapsed = $state(
+    browsingStorage.getItem('launcher-resume-collapsed') === 'true',
+  );
+  function toggleResume() {
+    collapsed = !collapsed;
+    try {
+      browsingStorage.setItem('launcher-resume-collapsed', String(collapsed));
+    } catch {
+      error = 'Could not remember the Continue playing setting.';
+    }
+  }
+  const recentGames = $derived(
+    collection === 'All games' &&
+      !query &&
+      !shelfName &&
+      !ruleLabels.length &&
+      view !== 'list'
+      ? visible
+          .filter(
+            (game) =>
+              game.last_launched && game.installed && isLaunchable(game),
+          )
+          .sort((a, b) => b.last_launched! - a.last_launched!)
+          .slice(0, 4)
+      : [],
   );
   const rendered = $derived(visible.slice(0, renderLimit));
+  const menuGame = $derived(
+    menuOpen ? rendered.find((game) => identity(game) === menuKey) : undefined,
+  );
+
   $effect(() => {
     collection;
+    rules;
+    shelfName;
     query;
     sort;
     installedOnly;
@@ -238,7 +346,16 @@
     xboxFilter;
     separate;
     renderLimit = 80;
-    if (untrack(() => ready)) window.scrollTo(0, 0);
+    if (untrack(() => ready)) {
+      if (
+        untrack(() => active.layout.tools === 'bottom') &&
+        document.activeElement === searchInput
+      ) {
+        void tick().then(() =>
+          searchInput?.scrollIntoView({ block: 'nearest' }),
+        );
+      } else window.scrollTo(0, 0);
+    }
   });
   $effect(() => {
     const node = loadSentinel;
@@ -392,6 +509,7 @@
   async function refreshStore(store: Store, force = false) {
     if (storeScanning[store]) return;
     storeScanning[store] = true;
+    syncFailed[store] = false;
     const before = library.games;
     try {
       if (store === 'Game Pass') {
@@ -417,7 +535,12 @@
             });
         }
         await reloadLibrary();
-        fillStoreGames(store, force);
+        if (store === 'Steam') {
+          if (settings.automatic)
+            void automaticMetadata(
+              library.games.filter((game) => game.target.kind === 'steam'),
+            );
+        } else fillStoreGames(store, force);
         storeMessage[store] = [
           refreshSummary(before, library.games, store),
           result.warnings[0],
@@ -426,6 +549,7 @@
           .join(' · ');
       }
     } catch (e) {
+      syncFailed[store] = true;
       storeMessage[store] = e instanceof Error ? e.message : String(e);
     } finally {
       storeScanning[store] = false;
@@ -573,7 +697,67 @@
       await reload();
     }
   }
+  function rememberCopies(game: Game, enabled: boolean) {
+    const group = new Set(copies.get(game)?.map(identity));
+    const next = preferences.filter((key) => !group.has(key));
+    if (enabled) next.push(identity(game));
+    try {
+      browsingStorage.setItem(
+        'launcher-preferred-copies',
+        JSON.stringify(next),
+      );
+      preferences = next;
+    } catch {
+      error = 'Could not save the preferred copy.';
+    }
+  }
+  function openShelf(shelf: Shelf) {
+    collection = shelf.collection;
+    rules = $state.snapshot(shelf.rules);
+    shelfName = shelf.name;
+    query = shelf.query;
+    sort = shelf.sort;
+    installedOnly = shelf.installedOnly;
+    xboxFilter = shelf.xboxFilter;
+    gamePassPlan = shelf.gamePassPlan;
+    mobileNav = false;
+    detailsOpen = false;
+    modal = null;
+  }
+  function saveShelves(next: Shelf[]) {
+    try {
+      browsingStorage.setItem('launcher-shelves', JSON.stringify(next));
+      shelves = next;
+      return true;
+    } catch {
+      error = 'Could not save collections on this device.';
+      return false;
+    }
+  }
+  function applyShelf(draft: Shelf, save: boolean) {
+    if (save) {
+      const next = shelfName
+        ? shelves.map((s) => (s.name === shelfName ? draft : s))
+        : [...shelves, draft];
+      if (!saveShelves(next)) {
+        modal = null;
+        return;
+      }
+    }
+    openShelf({ ...draft, name: save ? draft.name : shelfName });
+  }
+  function resetFilters() {
+    query = '';
+    installedOnly = false;
+    xboxFilter = 'all';
+    gamePassPlan = 'all';
+    rules = emptyRules();
+    shelfName = '';
+    detailsOpen = false;
+  }
   function chooseCollection(name: Collection) {
+    if (shelfName || ruleLabels.length) resetFilters();
+    rules = emptyRules();
     collection = name;
     mobileNav = false;
     detailsOpen = false;
@@ -716,6 +900,11 @@
   const notice = $derived(
     error || (pending > 0 && !metadataRunning ? 'Working…' : status),
   );
+  $effect(() => {
+    if (!status || error || pending || metadataRunning || modal) return;
+    const timer = setTimeout(() => (status = ''), 6000);
+    return () => clearTimeout(timer);
+  });
   const metadataQueue: { key: string; coversOnly: boolean }[] = [];
   async function automaticMetadata(games: Game[], onlyCovers = false) {
     const queued = new Set(
@@ -941,7 +1130,67 @@
       if (modal === 'remove' && generation === modalGeneration) modal = null;
     }, 'Game removed from library');
   }
+  function clearSearch() {
+    query = '';
+    searchInput.focus();
+  }
+  async function focusGame(game: Game) {
+    renderLimit = Math.max(renderLimit, visible.indexOf(game) + 1);
+    selectedKey = identity(game);
+    await tick();
+    const card = grid?.querySelector<HTMLElement>('[data-selected="true"]');
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: 'nearest' });
+  }
   function keyboard(event: KeyboardEvent) {
+    if (
+      event.isComposing ||
+      event.defaultPrevented ||
+      menuOpen ||
+      (event.target as Element)?.closest?.('[role="menu"]')
+    )
+      return;
+    if (
+      event.key === 'F10' &&
+      event.shiftKey &&
+      (event.target as Element)?.matches?.('.game-card')
+    ) {
+      event.preventDefault();
+      const card = event.target as HTMLElement;
+      const rect = card.getBoundingClientRect();
+      card.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left + 20,
+          clientY: Math.max(100, rect.top + 20),
+        }),
+      );
+      void tick().then(() =>
+        document
+          .querySelector<HTMLElement>(
+            '.game-menu [role="menuitem"]:not([aria-disabled="true"])',
+          )
+          ?.focus(),
+      );
+      return;
+    }
+    if (event.target === searchInput && !modal) {
+      if (event.key === 'Escape' && query) {
+        event.preventDefault();
+        clearSearch();
+        return;
+      }
+      if (
+        visible.length &&
+        (event.key === 'ArrowDown' || event.key === 'Enter')
+      ) {
+        event.preventDefault();
+        if (event.key === 'Enter') chooseGame(visible[0]);
+        else void focusGame(visible[0]);
+        return;
+      }
+    }
     if (event.key === 'Escape') {
       if (!modal) {
         detailsOpen = false;
@@ -949,9 +1198,15 @@
       }
       return;
     }
+    if (
+      modal ||
+      (detailsOpen && visibleSelected && active.layout.details !== 'right')
+    )
+      return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       searchInput?.focus();
+      searchInput?.select();
       return;
     }
     if (
@@ -975,21 +1230,16 @@
     ) {
       event.preventDefault();
       searchInput?.focus();
+      searchInput?.select();
       return;
     }
     if (
-      modal ||
+      !visible.length ||
       (target &&
         ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName) &&
         !target.closest('.game-card'))
     )
       return;
-    if (!visible.length) return;
-    // A Playnite-style open side panel follows keyboard/controller browsing;
-    // a modal details dialog keeps focus until it closes.
-    const browsingPanel =
-      detailsOpen && !modal && active.layout.details === 'right';
-    if (detailsOpen && !browsingPanel) return;
     if (
       ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp'].includes(event.key)
     ) {
@@ -1022,11 +1272,7 @@
             Math.max(0, visibleSelected ? index + step : 0),
           )
         ];
-      renderLimit = Math.max(renderLimit, visible.indexOf(next) + 1);
-      selectedKey = identity(next);
-      tick().then(() =>
-        grid?.querySelector<HTMLElement>('[data-selected="true"]')?.focus(),
-      );
+      void focusGame(next);
     }
   }
   let ready = $state(false);
@@ -1037,6 +1283,7 @@
         'launcher-browsing',
         JSON.stringify({
           collection,
+          shelf: shelfName,
           sort,
           installedOnly,
           separate,
@@ -1058,12 +1305,7 @@
         if (demo) adopt(demoSnapshot());
         else if (desktop) await Promise.all([reload(), restoreWindowSize()]);
         else adopt({ library, workspace, settings, data_path: '' });
-        const freshSkin = JSON.stringify(active.skin);
-        if (
-          freshSkin === JSON.stringify(t3LightSkin()) ||
-          freshSkin === JSON.stringify(t3DarkSkin())
-        )
-          applySkin(effectiveAppearance === 'dark');
+        if (skinPreset(active.skin)) applySkin(effectiveAppearance === 'dark');
       } catch (e) {
         fatal = String(e);
       } finally {
@@ -1085,12 +1327,7 @@
     const onSystemTheme = () => {
       osDark = systemDark();
       if (appearance !== 'system') return;
-      const freshSkin = JSON.stringify(active.skin);
-      if (
-        freshSkin !== JSON.stringify(t3LightSkin()) &&
-        freshSkin !== JSON.stringify(t3DarkSkin())
-      )
-        return;
+      if (!skinPreset(active.skin)) return;
       applySkin(systemDark());
     };
     media?.addEventListener?.('change', onSystemTheme);
@@ -1163,7 +1400,13 @@
   });
 </script>
 
-<svelte:window onkeydown={keyboard} />
+<svelte:window
+  bind:innerWidth={viewportWidth}
+  onresize={() => {
+    if (window.innerWidth > 600) mobileNav = false;
+  }}
+  onkeydown={keyboard}
+/>
 <div
   class="app-shell"
   class:nav-right={active.layout.navigation === 'right'}
@@ -1194,20 +1437,39 @@
     <div class="nav-section">Your collection</div>
     <nav aria-label="Collections">
       {#each collections as item}<button
-          class:active={collection === item.name}
+          class:active={!shelfName && collection === item.name}
           onclick={() => chooseCollection(item.name)}
-          aria-current={collection === item.name ? 'page' : undefined}
+          aria-current={!shelfName && collection === item.name
+            ? 'page'
+            : undefined}
           ><Icon name={item.icon} /><span>{item.name}</span><span
             class="nav-count">{count(item.name)}</span
           ></button
         >{/each}
     </nav>
+    {#if shelves.length}
+      <div class="nav-section">Saved collections</div>
+      <nav aria-label="Saved collections">
+        {#each shelves as shelf (shelf.name)}
+          <button
+            class:active={shelfName === shelf.name}
+            aria-current={shelfName === shelf.name ? 'page' : undefined}
+            title={shelf.name}
+            onclick={() => openShelf(shelf)}
+          >
+            <Icon name="bookmark" size={18} /><span class="shelf-name"
+              >{shelf.name}</span
+            >
+          </button>
+        {/each}
+      </nav>
+    {/if}
     <div class="nav-section">Platforms</div>
     <nav aria-label="Platforms">
       {#each stores as store}<button
-          class:active={collection === store}
+          class:active={!shelfName && collection === store}
           onclick={() => chooseCollection(store)}
-          aria-current={collection === store ? 'page' : undefined}
+          aria-current={!shelfName && collection === store ? 'page' : undefined}
           ><span class="store-icon"
             >{store === 'PC' ? 'PC' : store.slice(0, 1)}</span
           ><span>{store}</span><span class="nav-count">{count(store)}</span
@@ -1217,13 +1479,16 @@
     <div class="nav-spacer"></div>
     <nav class="nav-bottom" aria-label="Library tools">
       <button
-        class:active={collection === 'Hidden'}
+        class:active={!shelfName && collection === 'Hidden'}
         onclick={() => chooseCollection('Hidden')}
         ><Icon name="eye" /><span>Hidden games</span><span class="nav-count"
           >{count('Hidden')}</span
         ></button
-      ><button onclick={() => (modal = 'settings')}
-        ><Icon name="settings" /><span>Preferences</span></button
+      ><button
+        onclick={() => {
+          mobileNav = false;
+          modal = 'settings';
+        }}><Icon name="settings" /><span>Preferences</span></button
       >
     </nav>
     <div class="local-note">
@@ -1243,14 +1508,27 @@
         variant="icon"
         class="nav-toggle"
         onclick={toggleNav}
+        title="Toggle navigation"
         aria-label="Toggle navigation"
-        aria-expanded={active.layout.navigation !== 'hidden' || mobileNav}
+        aria-expanded={viewportWidth <= 600
+          ? mobileNav
+          : active.layout.navigation !== 'hidden'}
         ><Icon name="library" /></Button
       >
       <div class="breadcrumb">
-        Your collection <span>/</span> <strong>{collection}</strong>
+        Your collection <span>/</span>
+        <strong>{shelfName || collection}</strong>
       </div>
       <div class="topbar-actions">
+        {#if windowsDesktop}
+          <Button
+            variant="icon"
+            aria-label="Refresh game libraries"
+            title="Refresh game libraries"
+            onclick={() => (modal = 'sync')}
+            ><Icon name="refresh" size={17} /></Button
+          >
+        {/if}
         <Button variant="secondary" class="import-button" onclick={openImport}
           ><Icon name="download" />Import games</Button
         ><Button onclick={() => (modal = 'add')}
@@ -1281,35 +1559,39 @@
         active.layout.details === 'right'}
     >
       <main id="library" bind:this={content} tabindex="-1">
+        {#if recentGames.length}
+          <ContinuePlaying
+            games={recentGames}
+            {play}
+            open={chooseGame}
+            busy={pending > 0}
+            {collapsed}
+            toggle={toggleResume}
+          />
+        {/if}
         <div class="collection-heading">
           <div>
-            <h1>
-              {collection === 'All games' ? 'Your next adventure.' : collection}
-            </h1>
-            <p>
-              {collection === 'All games'
-                ? 'Old favorites. New discoveries. All in one place.'
-                : collection === 'Hidden'
-                  ? 'Out of sight, still part of your collection.'
-                  : collection === 'Game Pass'
-                    ? 'PC and console catalogs. Xbox checks your subscription.'
-                    : collection === 'Xbox' && windowsDesktop
-                      ? 'Your Xbox purchases and installs. Find subscription games in Game Pass.'
-                      : collection === 'Epic' && windowsDesktop
-                        ? 'Games from Epic’s local library cache. Epic confirms access when you install.'
-                        : 'A little less searching. A little more playing.'}
-            </p>
+            <h1>{shelfName || collection}</h1>
+            {#if collection === 'Game Pass'}
+              <p>PC and console catalogs. Xbox checks your subscription.</p>
+            {:else if collection === 'Xbox' && windowsDesktop}
+              <p>
+                Your Xbox purchases and installs. Find subscription games in
+                Game Pass.
+              </p>
+            {:else if collection === 'Epic' && windowsDesktop}
+              <p>
+                Games from the local Epic library. Epic checks access when you
+                install.
+              </p>
+            {:else if collection === 'Hidden'}
+              <p>Open a game to restore it to your library.</p>
+            {/if}
           </div>
           <span class="collection-total"
             >{visible.length} {visible.length === 1 ? 'game' : 'games'}</span
           >
         </div>
-        {#if copies.size}
-          <label class="installed-filter mb-4"
-            ><input type="checkbox" bind:checked={separate} />Show store copies
-            separately</label
-          >
-        {/if}
         {#if activeStore}
           {@const store = activeStore}
           <div class="mb-4 flex flex-wrap items-center gap-2">
@@ -1388,16 +1670,38 @@
               bind:value={query}
               placeholder={collection === 'Physical'
                 ? 'Find a game, platform, or format'
-                : 'Find a game, genre, or tag'}
+                : 'Search library'}
               aria-label="Search games"
+              aria-keyshortcuts="/ Control+k"
             />{#if query}<Button
                 variant="icon"
                 aria-label="Clear search"
-                onclick={() => (query = '')}
-                ><Icon name="close" size={15} /></Button
+                onclick={clearSearch}><Icon name="close" size={15} /></Button
               >{:else}<kbd>/</kbd>{/if}
           </div>
+          <Button
+            variant="secondary"
+            class="filter-toggle"
+            aria-label="Library filters"
+            onclick={() => (modal = 'filters')}
+          >
+            <Icon name="filters" size={16} />{ruleLabels.length
+              ? `Filters (${ruleLabels.length})`
+              : 'Filters'}
+          </Button>
           <div class="view-controls">
+            {#if copies.size}
+              <label
+                class="installed-filter"
+                title="Show store copies separately"
+                ><input
+                  type="checkbox"
+                  aria-label="Show store copies separately"
+                  bind:checked={separate}
+                />Separate copies</label
+              >
+            {/if}
+
             {#if collection === 'Xbox'}
               <label class="sort-control"
                 ><span class="sr-only">Xbox filter</span>
@@ -1413,6 +1717,9 @@
                 ><input
                   type="checkbox"
                   bind:checked={installedOnly}
+                  onchange={(e) => {
+                    if (e.currentTarget.checked) rules.uninstalled = false;
+                  }}
                 />Installed</label
               >{/if}<label class="sort-control"
               ><span class="sr-only">Sort games</span><select bind:value={sort}
@@ -1422,22 +1729,26 @@
                   value="added">Recently added</option
                 ></select
               ></label
-            ><label class="density-control"
-              ><span class="sr-only">Cover size</span><input
-                type="range"
-                min="130"
-                max="320"
-                step="10"
-                value={active.layout.tile_width}
-                oninput={(event) =>
-                  setTileWidth(Number(event.currentTarget.value))}
-                onchange={saveTileWidth}
-                aria-label="Cover size"
-              /></label
-            >
+            >{#if view !== 'list'}<label
+                class="density-control"
+                title="Cover size"
+                ><span class="sr-only">Cover size</span><input
+                  type="range"
+                  min="130"
+                  max="320"
+                  step="10"
+                  value={active.layout.tile_width}
+                  oninput={(event) =>
+                    setTileWidth(Number(event.currentTarget.value))}
+                  onchange={saveTileWidth}
+                  aria-label="Cover size"
+                /></label
+              >
+            {/if}
             <div class="view-switch" aria-label="Library view">
               {#each [{ value: 'grid', icon: 'grid', label: 'Grid view' }, { value: 'shelf', icon: 'shelf', label: 'Shelf view' }, { value: 'list', icon: 'list', label: 'List view' }] as option}<button
                   class:active={view === option.value}
+                  title={option.label}
                   aria-label={option.label}
                   aria-pressed={view === option.value}
                   onclick={() => setView(option.value as View)}
@@ -1446,6 +1757,15 @@
             </div>
           </div>
         </div>
+        {#if ruleLabels.length || shelfName}
+          <div class="applied-filters">
+            {#if shelfName}<span>{collection}</span>{/if}
+            {#each ruleLabels as label}<span>{label}</span>{/each}
+            <button onclick={resetFilters}
+              ><Icon name="close" size={14} />Clear filters</button
+            >
+          </div>
+        {/if}
         {#if loading}<div class="empty-state">
             <Icon name="shelf" size={44} />
             <h2>Opening your collection…</h2>
@@ -1474,8 +1794,7 @@
               {#if library.games.length}<Button
                   variant="secondary"
                   onclick={() => {
-                    query = '';
-                    installedOnly = false;
+                    resetFilters();
                     chooseCollection('All games');
                   }}>Show all games</Button
                 >{:else}<Button onclick={() => (modal = 'add')}
@@ -1485,99 +1804,168 @@
                 >{/if}
             </div>
           </div>
-        {:else}<div
-            bind:this={grid}
-            class="games"
-            class:list-view={view === 'list'}
-            class:shelf-view={view === 'shelf'}
-            aria-label="Games"
-          >
-            {#each rendered as game (identity(game))}
-              {@const action = gameAction(game)}
-              <div class="game-entry">
-                <button
-                  class="game-card"
-                  class:selected={selectedKey === identity(game)}
-                  data-selected={selectedKey === identity(game)}
-                  onclick={() => chooseGame(game)}
-                  ondblclick={() => play(game)}
-                  ><Cover
-                    {game}
-                    url={coverUrl(game)}
-                    compact={view === 'list'}
-                  />
-                  <div class="game-caption">
-                    <span class="game-name">{game.name}</span><span
-                      class="game-source"
-                      aria-hidden="true"
-                      >{game.target.kind === 'physical'
-                        ? game.target.platform
-                        : !separate && copies.has(game)
-                          ? copies.get(game)?.map(copyPlatform).join(' · ')
-                          : game.target.kind === 'xbox_store' &&
-                              game.target.account_owned
-                            ? 'Xbox / Owned'
-                            : game.target.kind === 'xbox_store' &&
-                                game.target.game_pass
-                              ? 'Game Pass'
-                              : source(game)}{view === 'list'
-                        ? ` / ${game.metadata.genres[0] || 'Game'}`
-                        : ''}</span
-                    >{#if view !== 'list' && sort === 'playtime' && game.metadata.playtime_seconds != null}<span
-                        class="game-meta"
-                        >{playtime(game.metadata.playtime_seconds)} played</span
-                      >{:else if view !== 'list' && game.metadata.genres[0]}<span
-                        class="game-meta"
-                        aria-hidden="true">{game.metadata.genres[0]}</span
-                      >{/if}
-                  </div>
-                  {#if view === 'list'}<span
-                      class="list-last-played"
-                      aria-hidden="true"
-                      >{sort === 'playtime'
-                        ? playtime(game.metadata.playtime_seconds)
-                        : lastPlayed(game.last_launched)}</span
-                    >{/if}<span
-                    aria-hidden="true"
-                    class="installation"
-                    class:installed={game.installed === true}
-                    >{isConsoleOnly(game)
-                      ? 'Console only'
-                      : game.target.kind === 'physical'
-                        ? game.target.format
-                        : installChecks[identity(game)] &&
-                            game.installed !== true
-                          ? 'Checking install'
-                          : game.installed === true
-                            ? 'Installed'
-                            : game.installed === false
-                              ? 'Not installed'
-                              : 'Local'}</span
-                  ></button
-                ><button
-                  class="favorite-button"
-                  class:is-favorite={game.favorite}
-                  aria-label={`${game.favorite ? 'Unfavorite' : 'Favorite'} ${game.name}`}
-                  aria-pressed={game.favorite}
-                  onclick={() =>
-                    task(() => updateGame(game, { favorite: !game.favorite }))}
-                  ><Icon name="heart" size={16} /></button
-                >
-                <div class="card-actions">
-                  {#if isLaunchable(game)}<button
-                      class="card-play"
-                      aria-label={`${action.verb} ${game.name}`}
-                      onclick={() => play(game)}
-                      ><Icon name={action.icon} size={15} /></button
-                    >{/if}<button
-                    class="card-info"
-                    aria-label={`Open ${game.name} details`}
+        {:else}
+          <ContextMenu.Root bind:open={menuOpen}>
+            <ContextMenu.Trigger
+              bind:ref={grid}
+              class={`games ${view}-view`}
+              aria-label="Games"
+              oncontextmenu={targetGame}
+              onpointerdown={(e) => {
+                if (e.pointerType !== 'mouse') targetGame(e);
+              }}
+            >
+              {#each rendered as game, index (identity(game))}
+                {@const action = gameAction(game)}
+                <div class="game-entry" data-game-index={index}>
+                  <button
+                    class="game-card"
+                    title={game.name}
+                    class:selected={selectedKey === identity(game)}
+                    data-selected={selectedKey === identity(game)}
                     onclick={() => chooseGame(game)}
-                    ><Icon name="info" size={15} /></button
+                    ondblclick={() => play(game)}
+                    ><Cover
+                      {game}
+                      url={coverUrl(game)}
+                      compact={view === 'list'}
+                    />
+                    <div class="game-caption">
+                      <span class="game-name">{game.name}</span><span
+                        class="game-source"
+                        aria-hidden="true"
+                        >{game.target.kind === 'physical'
+                          ? game.target.platform
+                          : !separate && copies.has(game)
+                            ? copies.get(game)?.map(copyPlatform).join(' · ')
+                            : game.target.kind === 'xbox_store' &&
+                                game.target.account_owned
+                              ? 'Xbox / Owned'
+                              : game.target.kind === 'xbox_store' &&
+                                  game.target.game_pass
+                                ? 'Game Pass'
+                                : source(game)}{view === 'list'
+                          ? ` / ${game.metadata.genres[0] || 'Game'}`
+                          : ''}</span
+                      >{#if view !== 'list' && sort === 'playtime' && game.metadata.playtime_seconds != null}<span
+                          class="game-meta"
+                          >{playtime(game.metadata.playtime_seconds)} played</span
+                        >{:else if view !== 'list' && game.metadata.genres[0]}<span
+                          class="game-meta"
+                          aria-hidden="true">{game.metadata.genres[0]}</span
+                        >{/if}
+                    </div>
+                    {#if view === 'list'}<span
+                        class="list-last-played"
+                        aria-hidden="true"
+                        >{sort === 'playtime'
+                          ? playtime(game.metadata.playtime_seconds)
+                          : lastPlayed(game.last_launched)}</span
+                      >{/if}<span
+                      aria-hidden="true"
+                      class="installation"
+                      class:installed={game.installed === true}
+                      >{isConsoleOnly(game)
+                        ? 'Console only'
+                        : game.target.kind === 'physical'
+                          ? game.target.format
+                          : installChecks[identity(game)] &&
+                              game.installed !== true
+                            ? 'Checking install'
+                            : game.installed === true
+                              ? 'Installed'
+                              : game.installed === false
+                                ? 'Not installed'
+                                : 'Local'}</span
+                    ></button
+                  ><button
+                    class="favorite-button"
+                    class:is-favorite={game.favorite}
+                    aria-label={`${game.favorite ? 'Unfavorite' : 'Favorite'} ${game.name}`}
+                    aria-pressed={game.favorite}
+                    onclick={() =>
+                      task(() =>
+                        updateGame(game, { favorite: !game.favorite }),
+                      )}><Icon name="heart" size={16} /></button
                   >
-                </div>
-              </div>{/each}
-          </div>
+                  <div class="card-actions">
+                    {#if isLaunchable(game)}<button
+                        class="card-play"
+                        aria-label={`${action.verb} ${game.name}`}
+                        onclick={() => play(game)}
+                        ><Icon name={action.icon} size={15} /></button
+                      >{/if}<button
+                      class="card-info"
+                      aria-label={`Open ${game.name} details`}
+                      onclick={() => chooseGame(game)}
+                      ><Icon name="info" size={15} /></button
+                    >
+                  </div>
+                </div>{/each}
+            </ContextMenu.Trigger>
+            {#if menuGame}
+              {@const item = menuGame}
+              {@const action = gameAction(item)}
+              <ContextMenu.Portal>
+                <ContextMenu.Content
+                  class="game-menu"
+                  aria-label={item.name}
+                  collisionPadding={12}
+                >
+                  <div class="menu-caption">{item.name}</div>
+                  {#if isLaunchable(item)}
+                    <ContextMenu.Item
+                      disabled={pending > 0}
+                      onSelect={() => play(item)}
+                      ><Icon
+                        name={action.icon}
+                        size={16}
+                      />{action.label}</ContextMenu.Item
+                    >
+                  {/if}
+                  <ContextMenu.Item onSelect={() => chooseGame(item)}
+                    ><Icon name="info" size={16} />Game details</ContextMenu.Item
+                  >
+                  {#if !separate && copies.has(item)}
+                    <ContextMenu.Separator />
+                    {#each copies.get(item) ?? [] as copy}
+                      <ContextMenu.Item onSelect={() => chooseGame(copy)}
+                        ><Icon name="copy" size={16} />Open {copyPlatform(copy)} copy</ContextMenu.Item
+                      >
+                    {/each}
+                  {/if}
+                  <ContextMenu.Separator />
+                  <ContextMenu.Item
+                    onSelect={() =>
+                      task(() =>
+                        updateGame(item, { favorite: !item.favorite }),
+                      )}
+                    ><Icon name="heart" size={16} />{item.favorite
+                      ? 'Remove from favorites'
+                      : 'Add to favorites'}</ContextMenu.Item
+                  >
+                  <ContextMenu.Item onSelect={() => manageGame(item, 'edit')}
+                    ><Icon name="edit" size={16} />Edit game</ContextMenu.Item
+                  >
+                  <ContextMenu.Item onSelect={() => manageGame(item, 'artwork')}
+                    ><Icon name="image" size={16} />Artwork</ContextMenu.Item
+                  >
+                  <ContextMenu.Item
+                    onSelect={() => manageGame(item, 'metadata')}
+                    ><Icon name="refresh" size={16} />Find metadata</ContextMenu.Item
+                  >
+                  <ContextMenu.Separator />
+                  <ContextMenu.Item
+                    onSelect={() =>
+                      task(() => updateGame(item, { hidden: !item.hidden }))}
+                    ><Icon name="eye" size={16} />{item.hidden
+                      ? 'Restore to library'
+                      : 'Hide from library'}</ContextMenu.Item
+                  >
+                </ContextMenu.Content>
+              </ContextMenu.Portal>
+            {/if}
+          </ContextMenu.Root>
           {#if rendered.length < visible.length}<div
               class="load-more"
               bind:this={loadSentinel}
@@ -1614,7 +2002,7 @@
               : 'check'}
           size={16}
         /><span>{notice}</span>
-        >{#if metadataRunning}<Button
+        {#if metadataRunning}<Button
             variant="ghost"
             onclick={() => (stopMetadata = true)}>Stop fetching</Button
           >{/if}<Button
@@ -1637,32 +2025,6 @@
 </div>
 
 {#snippet details(game: Game)}
-  {#if !separate && copies.has(game)}
-    <label class="mb-3 block"
-      >Store copy
-      <select
-        value={identity(game)}
-        onchange={(event) => (selectedKey = event.currentTarget.value)}
-      >
-        {#each copies.get(game) ?? [] as copy}
-          <option value={identity(copy)}
-            >{copyPlatform(copy)} · {isConsoleOnly(copy)
-              ? 'Browse only'
-              : copy.installed === true
-                ? 'Installed'
-                : copy.installed === false
-                  ? 'Not installed'
-                  : 'Not checked'}</option
-          >
-        {/each}
-      </select>
-    </label>
-  {/if}
-  {#if game.installed !== true && installChecks[identity(game)]}
-    <p class="field-hint" role="status">
-      Checking for installation. Follow progress in {source(game)}.
-    </p>
-  {/if}
   <GameDetails
     {game}
     cover={coverUrl(game)}
@@ -1689,7 +2051,41 @@
         });
       })}
     busy={pending > 0}
-  />
+  >
+    {#if !separate && copies.has(game)}
+      <label class="store-copy"
+        >Store copy
+        <select
+          value={identity(game)}
+          onchange={(event) => (selectedKey = event.currentTarget.value)}
+        >
+          {#each copies.get(game) ?? [] as copy}
+            <option value={identity(copy)}
+              >{copyPlatform(copy)} · {isConsoleOnly(copy)
+                ? 'Browse only'
+                : copy.installed === true
+                  ? 'Installed'
+                  : copy.installed === false
+                    ? 'Not installed'
+                    : 'Not checked'}</option
+            >
+          {/each}
+        </select>
+      </label>
+      <label class="check-label"
+        ><input
+          type="checkbox"
+          checked={preferred.has(identity(game))}
+          onchange={(e) => rememberCopies(game, e.currentTarget.checked)}
+        />Prefer this copy on this device</label
+      >
+    {/if}
+    {#if game.installed !== true && installChecks[identity(game)]}
+      <p class="field-hint" role="status">
+        Checking for installation. Follow progress in {source(game)}.
+      </p>
+    {/if}
+  </GameDetails>
 {/snippet}
 {#if detailsOpen && visibleSelected && active.layout.details !== 'right' && !modal}<Modal
     {error}
@@ -1705,6 +2101,64 @@
     close={() => (modal = null)}
     save={saveGame}
     {pick}
+  />
+{:else if modal === 'sync'}
+  <Modal title="Refresh game libraries" close={() => (modal = null)}>
+    <p class="muted">
+      Scan your PC and refresh store catalogs. For custom folders or a Steam
+      account import, use Import games.
+    </p>
+    <div class="sync-stores">
+      {#each syncCounts as { store, installed, total }}
+        <div class="sync-row">
+          <div>
+            <strong>{store}</strong>
+            <span>{installed} installed · {total} entries</span>
+            <p>{syncDescriptions[store]}</p>
+            {#if storeScanning[store] || storeMessage[store]}
+              <p role="status" class:danger={syncFailed[store]}>
+                {storeScanning[store]
+                  ? 'Refreshing\u2026'
+                  : storeMessage[store]}
+              </p>
+            {/if}
+          </div>
+          <Button
+            variant="icon"
+            title={`Refresh ${store}`}
+            aria-label={`Refresh ${store}`}
+            disabled={storeScanning[store]}
+            onclick={() => refreshStore(store, true)}
+            ><Icon name="refresh" size={17} /></Button
+          >
+        </div>
+      {/each}
+    </div>
+    <div class="form-actions">
+      <Button variant="secondary" onclick={() => (modal = null)}>Close</Button>
+      <Button
+        disabled={syncBusy}
+        onclick={() =>
+          Promise.all(syncStores.map((store) => refreshStore(store, true)))}
+        ><Icon name="refresh" size={16} />{syncBusy
+          ? 'Refreshing\u2026'
+          : 'Refresh all'}</Button
+      >
+    </div>
+  </Modal>
+{:else if modal === 'filters'}
+  <ShelfFilters
+    games={library.games}
+    {current}
+    {shelves}
+    {separate}
+    apply={applyShelf}
+    close={() => (modal = null)}
+    remove={() => {
+      if (saveShelves(shelves.filter((s) => s.name !== shelfName)))
+        resetFilters();
+      modal = null;
+    }}
   />
 {:else if modal === 'settings'}<Preferences
     {workspace}
@@ -1727,6 +2181,10 @@
           settings: $state.snapshot(nextSettings),
         });
       }
+      const preset = skinPreset(
+        nextWorkspace.layouts[nextWorkspace.active].skin,
+      );
+      if (preset && preset !== effectiveAppearance) setAppearance(preset);
       workspace = $state.snapshot(nextWorkspace);
       settings = $state.snapshot(nextSettings);
       status = 'Preferences saved';

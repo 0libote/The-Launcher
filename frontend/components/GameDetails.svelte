@@ -14,6 +14,7 @@
   import Button from './ui/button.svelte';
   import Icon from './Icon.svelte';
   let {
+    children,
     game,
     cover,
     close,
@@ -27,6 +28,7 @@
     busy,
     openLink,
   }: {
+    children: import('svelte').Snippet;
     game: Game;
     cover: string | null;
     close: () => void;
@@ -44,19 +46,16 @@
 </script>
 
 <section class="game-details" aria-label={`${game.name} details`}>
+  <Button
+    variant="icon"
+    class="detail-hero-close"
+    onclick={close}
+    aria-label="Close game details"><Icon name="close" /></Button
+  >
   {#if game.metadata.background}<div class="detail-hero">
       <ArtworkImage {game} kind="background" />
       <div class="detail-hero-scrim" aria-hidden="true"></div>
       <span class="detail-hero-source">{source(game)}</span>
-      <Button
-        variant="icon"
-        class="detail-hero-close"
-        onclick={close}
-        aria-label="Close game details"><Icon name="close" /></Button
-      >
-    </div>{/if}
-  {#if game.metadata.logo}<div class="detail-logo">
-      <ArtworkImage {game} kind="logo" />
     </div>{/if}
   <div class="detail-identity" class:no-hero={!game.metadata.background}>
     {#if cover || game.cover || (game.metadata.store_cover && !game.metadata.generated_cover)}<div
@@ -65,6 +64,10 @@
         <Cover {game} url={cover} />
       </div>{/if}
     <div class="detail-heading">
+      {#if game.metadata.logo}<div class="detail-logo">
+          <ArtworkImage {game} kind="logo" />
+        </div>{/if}
+
       <div class="detail-title">
         <h2>{game.name}</h2>
         <Button
@@ -88,7 +91,9 @@
         </div>{/if}
     </div>
   </div>
+  {@render children()}
   <Button
+    variant={isLaunchable(game) ? 'primary' : 'secondary'}
     class="play-button"
     disabled={busy || !isLaunchable(game)}
     title={action.label}

@@ -19,6 +19,7 @@ export function readBrowsing(storage: Storage, collections: Collection[]) {
         : 'name';
     return {
       collection: saved.collection as Collection,
+      shelf: typeof saved.shelf === 'string' ? saved.shelf : '',
       sort,
       installedOnly: saved.installedOnly === true,
       separate: saved.separate === true,
@@ -89,6 +90,7 @@ export function representatives(
   groups: Map<Game, Game[]>,
   selectedKey: string | null,
   sort: Sort = 'name',
+  preferred: ReadonlySet<string> = new Set(),
 ) {
   return games.flatMap((game) => {
     const copies = groups.get(game);
@@ -96,6 +98,7 @@ export function representatives(
     if (copies[0] !== game) return [];
     return (
       copies.find((copy) => identity(copy) === selectedKey) ??
+      copies.find((copy) => preferred.has(identity(copy))) ??
       (sort === 'playtime' && game.metadata.playtime_seconds != null
         ? game
         : undefined) ??

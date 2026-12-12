@@ -118,6 +118,8 @@
 </script>
 
 <Modal
+  {error}
+  focusFirstField
   title={game ? 'Edit game' : 'Add a game'}
   close={() => {
     if (!saving) close();
@@ -246,7 +248,6 @@
         /></label
       ><label>Series<input bind:value={series} placeholder="Optional" /></label>
     </div>
-    {#if error}<p class="inline-error" role="alert">{error}</p>{/if}
     <div class="form-actions">
       <Button
         type="button"

@@ -3,7 +3,7 @@
   import Modal from './Modal.svelte';
   import Button from './ui/button.svelte';
   import type { Workspace, Settings, Skin } from '../lib/model';
-  import { t3LightSkin, t3DarkSkin } from '../lib/model';
+  import { skinPreset, t3LightSkin, t3DarkSkin } from '../lib/model';
   import Icon from './Icon.svelte';
   let {
     workspace,
@@ -36,7 +36,22 @@
   );
   $effect(() => preview($state.snapshot(draft)));
   let active = $derived(draft.layouts[draft.active]);
-  let tab = $state('Appearance');
+  const sections = ['Appearance', 'Metadata', 'Library & backups'];
+  let tab = $state(sections[0]);
+  function moveTab(event: KeyboardEvent, index: number) {
+    const count = sections.length;
+    const next = {
+      ArrowRight: (index + 1) % count,
+      ArrowLeft: (index + count - 1) % count,
+      Home: 0,
+      End: count - 1,
+    }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    tab = sections[next];
+    const button = event.currentTarget as HTMLButtonElement;
+    button.parentElement?.querySelectorAll('button')[next]?.focus();
+  }
   let error = $state('');
   let pending = $state(false);
   let cleanupMessage = $state('');
@@ -87,6 +102,7 @@
 </script>
 
 <Modal
+  {error}
   title="Make yourself at home"
   close={() => {
     if (!pending) close();
@@ -94,34 +110,35 @@
   wide
 >
   <div class="tab-bar" role="tablist" aria-label="Settings sections">
-    {#each ['Appearance', 'Metadata', 'Library & backups'] as item}<button
+    {#each sections as item, index}<button
         role="tab"
+        tabindex={tab === item ? 0 : -1}
+        onkeydown={(event) => moveTab(event, index)}
         aria-selected={tab === item}
         class:active={tab === item}
         onclick={() => (tab = item)}>{item}</button
       >{/each}
   </div>
   {#if tab === 'Appearance'}
-    <label
-      >Theme
-      <div class="theme-presets">
-        <Button
-          type="button"
-          variant="secondary"
-          onclick={() => (active.skin = t3LightSkin())}
-          ><Icon name="sun" size={15} />Light</Button
-        ><Button
-          type="button"
-          variant="secondary"
-          onclick={() => (active.skin = t3DarkSkin())}
-          ><Icon name="moon" size={15} />Dark</Button
-        >
-      </div>
-    </label>
+    <p class="theme-label">Theme</p>
+    <div class="theme-presets" role="group" aria-label="Theme">
+      <Button
+        type="button"
+        variant="secondary"
+        aria-pressed={skinPreset(active.skin) === 'light'}
+        onclick={() => (active.skin = t3LightSkin())}
+        ><Icon name="sun" size={15} />Light</Button
+      ><Button
+        type="button"
+        variant="secondary"
+        aria-pressed={skinPreset(active.skin) === 'dark'}
+        onclick={() => (active.skin = t3DarkSkin())}
+        ><Icon name="moon" size={15} />Dark</Button
+      >
+    </div>
     <p class="field-hint">
-      T3 Code style: light follows the system theme on first load, dark is true
-      black. Toggle anytime from the top bar or with Ctrl+Alt+A. Colors below
-      stay editable like a custom T3 theme.
+      Choose a preset or customize the colors below. Use Ctrl+Alt+A in the
+      library to cycle through light, dark and system themes.
     </p>
     <div class="form-row">
       <label
@@ -241,12 +258,14 @@
       SteamGridDB asks for a session key when fetching artwork. Keys are never
       saved to the library.
     </p>
-    <Button variant="secondary" onclick={() => fill('all')}
-      ><Icon name="refresh" />Fill missing information for library</Button
-    >
-    <Button variant="secondary" onclick={() => fill('covers')}
-      ><Icon name="image" />Fill missing covers</Button
-    >
+    <div class="metadata-actions">
+      <Button variant="secondary" onclick={() => fill('all')}
+        ><Icon name="refresh" />Fill missing information for library</Button
+      >
+      <Button variant="secondary" onclick={() => fill('covers')}
+        ><Icon name="image" />Fill missing covers</Button
+      >
+    </div>
     <p class="field-hint">
       Epic and Xbox supply store information and covers when available. Unlinked
       digital games use a Steam title search. Only a unique exact match is
@@ -304,7 +323,6 @@
     {/if}
     {#if cleanupMessage}<p role="status">{cleanupMessage}</p>{/if}
   {/if}
-  {#if error}<p class="inline-error" role="alert">{error}</p>{/if}
   <div class="form-actions">
     <Button variant="secondary" disabled={pending} onclick={close}
       >Cancel</Button

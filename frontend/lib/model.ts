@@ -183,6 +183,15 @@ export const t3DarkSkin = (): Skin => ({
   accent: [244, 114, 182],
   selection: [244, 114, 182],
 });
+export function skinPreset(skin: Skin) {
+  const matches = (preset: Skin) =>
+    (Object.keys(preset) as (keyof Skin)[]).every(
+      (key) => skin[key].join() === preset[key].join(),
+    );
+  if (matches(t3LightSkin())) return 'light';
+  if (matches(t3DarkSkin())) return 'dark';
+  return null;
+}
 export const defaultWorkspace = (): Workspace => ({
   version: 1,
   active: 0,
@@ -368,6 +377,9 @@ export function filterGames(
       !term ||
       [
         game.name,
+        game.metadata.series,
+        ...game.metadata.developers,
+        ...game.metadata.publishers,
         ...extra,
         ...game.metadata.genres,
         ...game.metadata.tags,

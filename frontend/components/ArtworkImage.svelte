@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   import { coverThumbnail } from '../lib/artwork';
   import type { Game } from '../lib/model';
   let { game, kind }: { game: Game; kind: 'background' | 'logo' } = $props();
@@ -7,26 +8,26 @@
   let loaded = $state(false);
   // Demo entries hotlink public store artwork; real libraries resolve local
   // art through the desktop thumbnail queue.
+  const path = $derived(game.metadata[kind]);
   const remote = $derived(
-    typeof game.metadata[kind] === 'string' &&
-      (game.metadata[kind].startsWith('http://') ||
-        game.metadata[kind].startsWith('https://'))
-      ? game.metadata[kind]
-      : null,
+    path?.startsWith('http://') || path?.startsWith('https://') ? path : null,
   );
   $effect(() => {
-    game.metadata[kind];
+    path;
+    url = null;
+    loaded = false;
+    failed = false;
+    if (remote) return;
     let alive = true;
-    coverThumbnail($state.snapshot(game), kind).then((value) => {
+    coverThumbnail(
+      untrack(() => $state.snapshot(game)),
+      kind,
+    ).then((value) => {
       if (alive) url = value;
     });
     return () => {
       alive = false;
     };
-  });
-  $effect(() => {
-    remote;
-    failed = false;
   });
 </script>
 
