@@ -13,6 +13,7 @@ import {
   t3DarkSkin,
   t3LightSkin,
   type Game,
+  type Skin,
 } from './model';
 import { fixtureGames } from './fixtures';
 describe('library browsing', () => {
@@ -131,7 +132,23 @@ describe('library browsing', () => {
       filterGames(fixtureGames(), 'All games', 'DEMO COLLECTION', 'name'),
     ).toHaveLength(12);
   });
-  test('only the untouched pre-T3 skin counts as legacy', () => {
+  test('retired presets migrate without replacing customized or current skins', () => {
+    const previous = {
+      background: [9, 9, 11],
+      navigation: [16, 16, 19],
+      surface: [20, 20, 23],
+      raised: [31, 31, 36],
+      text: [250, 250, 250],
+      muted: [161, 161, 170],
+      faint: [138, 138, 147],
+      line: [38, 38, 43],
+      accent: [244, 114, 182],
+      selection: [244, 114, 182],
+    } satisfies Skin;
+    expect(isLegacyDefaultSkin(previous)).toBe(true);
+    expect(isLegacyDefaultSkin({ ...previous, line: [38, 38, 44] })).toBe(
+      false,
+    );
     expect(isLegacyDefaultSkin(legacyDefaultSkin())).toBe(true);
     expect(isLegacyDefaultSkin(t3LightSkin())).toBe(false);
     expect(isLegacyDefaultSkin(t3DarkSkin())).toBe(false);

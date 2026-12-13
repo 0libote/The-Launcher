@@ -2495,8 +2495,7 @@ mod bridge {
 
     /// Bounded artwork thumbnail for the frontend. Reads only the stored
     /// cover/background/logo path and decodes through the shared limits;
-    /// missing art yields `None` so the UI keeps its loading state, then its
-    /// generated fallback. Decoded results are cached per file state, so
+    /// missing art yields `None`. Decoded results are cached per file state, so
     /// scrolling back over art costs one mutex lookup instead of a decode.
     #[tauri::command]
     pub async fn artwork_thumbnail(

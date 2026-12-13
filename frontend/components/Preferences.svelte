@@ -104,7 +104,7 @@
 
 <Modal
   {error}
-  title="Make yourself at home"
+  title="Preferences"
   close={() => {
     if (!pending) close();
   }}

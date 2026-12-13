@@ -55,7 +55,7 @@ await page.screenshot({
 await page.keyboard.press('Escape');
 await page.goto('http://localhost:1420/?demo&count=0');
 await page
-  .getByRole('heading', { name: 'Every collection starts somewhere.' })
+  .getByRole('heading', { name: 'Your library is empty' })
   .waitFor();
 await page.screenshot({
   path: 'docs/screenshots/rewrite/library-empty.png',

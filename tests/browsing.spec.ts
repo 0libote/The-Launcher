@@ -109,10 +109,44 @@ test('the desktop bounds a saved window to the screen before maximizing', async 
   );
   await page.goto('/');
   await expect(
-    page.getByRole('heading', { name: 'Every collection starts somewhere.' }),
+    page.getByRole('heading', { name: 'Your library is empty' }),
   ).toBeVisible();
   const actions = await page.evaluate(
     () => (window as unknown as { actions: string[] }).actions,
   );
   expect(actions).toEqual(['1280', '600', 'maximize']);
+});
+
+test('missing and broken covers show the source store across views', async ({
+  page,
+}) => {
+  const [, steam, epic] = fixtureGames(3);
+  await page.addInitScript(
+    (games) =>
+      sessionStorage.setItem(
+        'launcher-demo',
+        JSON.stringify({ schema_version: 1, games }),
+      ),
+    [
+      { ...steam, cover: null },
+      { ...epic, cover: 'https://artwork.invalid/broken.jpg' },
+    ],
+  );
+  await page.route('https://artwork.invalid/**', (route) => route.abort());
+  await page.goto('/?demo');
+  const steamLogo = page.locator(
+    '.game-card .cover [data-store="Steam"] .logo',
+  );
+  await expect(steamLogo).toBeVisible();
+  await expect(steamLogo).not.toHaveCSS('mask-image', 'none');
+  await expect(
+    page.locator('.game-card .cover [data-store="Epic"]'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Portal 2', exact: true }).click();
+  await expect(
+    page.locator('.detail-cover .box .cover [data-store="Steam"]'),
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByLabel('List view').click();
+  await expect(steamLogo).toBeVisible();
 });

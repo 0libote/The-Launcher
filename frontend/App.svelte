@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { ContextMenu } from 'bits-ui';
+  import StoreIcon from './components/StoreIcon.svelte';
   import Icon from './components/Icon.svelte';
   import Button from './components/ui/button.svelte';
+  import GameCase from './components/GameCase.svelte';
   import Cover from './components/Cover.svelte';
   import Modal from './components/Modal.svelte';
   import ShelfFilters from './components/ShelfFilters.svelte';
@@ -94,7 +96,13 @@
     { name: 'Favorites', icon: 'heart' },
     { name: 'Recently played', icon: 'clock' },
   ];
-  const stores: Collection[] = ['PC', 'Steam', 'Epic', 'Xbox', 'Physical'];
+  const stores: ReturnType<typeof source>[] = [
+    'PC',
+    'Steam',
+    'Epic',
+    'Xbox',
+    'Physical',
+  ];
   if (windowsDesktop)
     stores.push('EA', 'Battle.net', 'GOG', 'Ubisoft Connect', 'Game Pass');
   const browsingStorage = demo ? sessionStorage : localStorage;
@@ -361,6 +369,19 @@
           .slice(0, 4)
       : [],
   );
+  let showcase = $state<ContinuePlaying>();
+  let gameDetails = $state<GameDetails>();
+  const featuredGames = $derived(
+    recentGames.length
+      ? recentGames
+      : !query &&
+          !shelfName &&
+          !ruleLabels.length &&
+          view !== 'list' &&
+          (collection === 'All games' || collection === 'Physical')
+        ? visible.slice(0, 4)
+        : [],
+  );
   const rendered = $derived(visible.slice(0, renderLimit));
   const menuGame = $derived(
     menuOpen ? rendered.find((game) => identity(game) === menuKey) : undefined,
@@ -377,16 +398,7 @@
     xboxFilter;
     separate;
     renderLimit = 80;
-    if (untrack(() => ready)) {
-      if (
-        untrack(() => active.layout.tools === 'bottom') &&
-        document.activeElement === searchInput
-      ) {
-        void tick().then(() =>
-          searchInput?.scrollIntoView({ block: 'nearest' }),
-        );
-      } else window.scrollTo(0, 0);
-    }
+    if (untrack(() => ready)) window.scrollTo(0, 0);
   });
   $effect(() => {
     const node = loadSentinel;
@@ -465,8 +477,7 @@
   }
 
   function adopt(snapshot: Snapshot, updateLibrary = true) {
-    // Existing installs still carry the pre-T3 navy skin. Migrate those to
-    // the matching T3 palette; customized skins are left untouched.
+    // Only replace exact matches for retired presets.
     const dark = effectiveAppearance === 'dark';
     for (const layout of snapshot.workspace.layouts) {
       if (isLegacyDefaultSkin(layout.skin))
@@ -474,6 +485,7 @@
     }
     if (updateLibrary) adoptLibrary(snapshot.library);
     workspace = snapshot.workspace;
+    if (skinPreset(active.skin)) applySkin(dark);
     settings = snapshot.settings;
     dataPath = snapshot.data_path;
     const nav = workspace.layouts[workspace.active]?.layout.navigation;
@@ -854,8 +866,11 @@
       const result = await command<{ launched: boolean }>('launch_game', {
         target: $state.snapshot(game.target),
       });
-      if (result.launched) await reloadLibrary();
-      else if (windowsDesktop) {
+      if (result.launched) {
+        if (detailsOpen) gameDetails?.spin(game);
+        else showcase?.spin(game);
+        await reloadLibrary();
+      } else if (windowsDesktop) {
         const kind = game.target.kind;
         if (kind === 'epic' || kind === 'xbox' || kind === 'xbox_store') {
           installChecks[identity(game)] = {
@@ -901,9 +916,11 @@
       }
     });
   }
+  let expanded = $state(false);
+  const compactRail = $derived(
+    viewportWidth > 600 && !expanded && active.layout.navigation !== 'hidden',
+  );
   let prevNav = $state<'left' | 'right'>('left');
-  // Sidebar collapse like Steam/Playnite. On phones this opens the drawer;
-  // on desktop it hides the rail and restores the previous side.
   async function toggleNav() {
     if (
       typeof window !== 'undefined' &&
@@ -912,13 +929,12 @@
       mobileNav = !mobileNav;
       return;
     }
-    const before = $state.snapshot(workspace);
-    if (active.layout.navigation === 'hidden') {
-      active.layout.navigation = prevNav;
-    } else {
-      prevNav = active.layout.navigation;
-      active.layout.navigation = 'hidden';
+    if (active.layout.navigation !== 'hidden') {
+      expanded = !expanded;
+      return;
     }
+    const before = $state.snapshot(workspace);
+    active.layout.navigation = prevNav;
     mobileNav = false;
     await persistWorkspace(before);
   }
@@ -1344,6 +1360,15 @@
         0,
         visible.findIndex((game) => identity(game) === selectedKey),
       );
+      if (
+        event.key === 'ArrowUp' &&
+        index < columns &&
+        showcase &&
+        !collapsed
+      ) {
+        showcase.move(0);
+        return;
+      }
       const step =
         event.key === 'ArrowRight'
           ? 1
@@ -1392,7 +1417,6 @@
         if (demo) adopt(demoSnapshot());
         else if (desktop) await Promise.all([reload(), restoreWindowSize()]);
         else adopt({ library, workspace, settings, data_path: '' });
-        if (skinPreset(active.skin)) applySkin(effectiveAppearance === 'dark');
       } catch (e) {
         fatal = String(e);
       } finally {
@@ -1423,12 +1447,33 @@
     let lastAction = 0;
     let wasConfirm = false;
     let wasBack = false;
+    let shoulder = 0;
     const controller = (time: number) => {
       const pad = navigator.getGamepads?.().find((pad) => pad?.connected);
       if (pad) {
+        const direction = pad.buttons[5]?.pressed
+          ? 1
+          : pad.buttons[4]?.pressed
+            ? -1
+            : 0;
+        const focused = document.activeElement;
+        const inShowcase =
+          !collapsed &&
+          focused instanceof HTMLButtonElement &&
+          focused.closest('.resume');
+        if (
+          direction &&
+          direction !== shoulder &&
+          !modal &&
+          !detailsOpen &&
+          !collapsed
+        )
+          showcase?.move(direction);
+        shoulder = direction;
         const confirm = pad.buttons[0]?.pressed;
         if (confirm && !wasConfirm && !modal) {
           if (detailsOpen && visibleSelected) void play(visibleSelected);
+          else if (inShowcase) focused.click();
           else if (visibleSelected) detailsOpen = true;
           else if (visible[0]) chooseGame(visible[0]);
         }
@@ -1454,7 +1499,15 @@
                     ? 'ArrowUp'
                     : '';
           if (key) {
-            keyboard(new KeyboardEvent('keydown', { key }));
+            if (inShowcase)
+              focused.dispatchEvent(
+                new KeyboardEvent('keydown', {
+                  key,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              );
+            else keyboard(new KeyboardEvent('keydown', { key }));
             lastAction = time;
           }
         }
@@ -1492,6 +1545,22 @@
   });
 </script>
 
+{#snippet collectionNav()}
+  <nav aria-label="Collections">
+    {#each collections as item}<button
+        title={item.name}
+        class:active={!shelfName && collection === item.name}
+        onclick={() => chooseCollection(item.name)}
+        aria-current={!shelfName && collection === item.name
+          ? 'page'
+          : undefined}
+        ><Icon name={item.icon} /><span>{item.name}</span><span
+          class="nav-count">{count(item.name)}</span
+        ></button
+      >{/each}
+  </nav>
+{/snippet}
+
 <svelte:window
   bind:innerWidth={viewportWidth}
   onresize={() => {
@@ -1513,32 +1582,32 @@
       onclick={() => (mobileNav = false)}
     ></button>{/if}
   <aside
+    class:rail={compactRail}
     class="navigation"
     class:mobile-open={mobileNav}
     aria-label="Library navigation"
   >
     <a
+      aria-label="The Launcher"
+      title="The Launcher"
       class="brand"
       href="#library"
       onclick={() => chooseCollection('All games')}
-      ><span class="brand-symbol"><Icon name="shelf" size={25} /></span><span
-        >The Launcher<span class="brand-caption">A home for your games</span
-        ></span
-      ></a
+      ><svg
+        class="brand-symbol"
+        width="30"
+        height="30"
+        viewBox="0 0 32 32"
+        fill="currentColor"
+        aria-hidden="true"
+      >
+        <path d="M3 4h7l8 12-8 12H3l8-12zM14 4h6l9 12-9 12h-6l8-12z" />
+      </svg><span>The Launcher</span></a
     >
-    <div class="nav-section">Your collection</div>
-    <nav aria-label="Collections">
-      {#each collections as item}<button
-          class:active={!shelfName && collection === item.name}
-          onclick={() => chooseCollection(item.name)}
-          aria-current={!shelfName && collection === item.name
-            ? 'page'
-            : undefined}
-          ><Icon name={item.icon} /><span>{item.name}</span><span
-            class="nav-count">{count(item.name)}</span
-          ></button
-        >{/each}
-    </nav>
+    {#if !compactRail || viewportWidth < 950}
+      <div class="nav-section">Library</div>
+      {@render collectionNav()}
+    {/if}
     {#if shelves.length}
       <div class="nav-section">Saved collections</div>
       <nav aria-label="Saved collections">
@@ -1559,35 +1628,38 @@
     <div class="nav-section">Platforms</div>
     <nav aria-label="Platforms">
       {#each stores as store}<button
+          title={store}
           class:active={!shelfName && collection === store}
           onclick={() => chooseCollection(store)}
           aria-current={!shelfName && collection === store ? 'page' : undefined}
-          ><span class="store-icon"
-            >{store === 'PC' ? 'PC' : store.slice(0, 1)}</span
-          ><span>{store}</span><span class="nav-count">{count(store)}</span
+          ><StoreIcon {store} /><span>{store}</span><span class="nav-count"
+            >{count(store)}</span
           ></button
         >{/each}
     </nav>
     <div class="nav-spacer"></div>
     <nav class="nav-bottom" aria-label="Library tools">
       <button
+        title="Hidden games"
         class:active={!shelfName && collection === 'Hidden'}
         onclick={() => chooseCollection('Hidden')}
         ><Icon name="eye" /><span>Hidden games</span><span class="nav-count"
           >{count('Hidden')}</span
         ></button
       ><button
+        title="Preferences"
         onclick={() => {
           mobileNav = false;
           modal = 'settings';
         }}><Icon name="settings" /><span>Preferences</span></button
       >
     </nav>
-    <div class="local-note">
-      <Icon name="monitor" size={15} /><span
-        >{demo ? 'Demo collection' : 'Your library. Your device.'}</span
-      >
-    </div>
+    {#if demo && !compactRail}
+      <div class="local-note" role="note" aria-label="Browser mode">
+        <strong>Demo library</strong>
+        Changes stay in this tab. Launch and import in the desktop app.
+      </div>
+    {/if}
   </aside>
   <div class="main-shell">
     {#if desktop}<Titlebar
@@ -1604,12 +1676,24 @@
         aria-label="Toggle navigation"
         aria-expanded={viewportWidth <= 600
           ? mobileNav
-          : active.layout.navigation !== 'hidden'}
-        ><Icon name="library" /></Button
+          : expanded && active.layout.navigation !== 'hidden'}
+        ><Icon name="panel" /></Button
       >
-      <div class="breadcrumb">
-        Your collection <span>/</span>
-        <strong>{shelfName || collection}</strong>
+      {#if compactRail && viewportWidth >= 950}{@render collectionNav()}{/if}
+      <div class="search-field">
+        <Icon name="search" size={18} /><input
+          bind:this={searchInput}
+          bind:value={query}
+          placeholder={collection === 'Physical'
+            ? 'Find a game, platform, or format'
+            : 'Search library'}
+          aria-label="Search games"
+          aria-keyshortcuts="/ Control+k"
+        />{#if query}<Button
+            variant="icon"
+            aria-label="Clear search"
+            onclick={clearSearch}><Icon name="close" size={15} /></Button
+          >{:else}<kbd>/</kbd>{/if}
       </div>
       <div class="topbar-actions">
         {#if windowsDesktop}
@@ -1621,19 +1705,22 @@
             ><Icon name="refresh" size={17} /></Button
           >
         {/if}
-        <Button variant="secondary" class="import-button" onclick={openImport}
-          ><Icon name="download" />Import games</Button
-        ><Button onclick={() => (modal = 'add')}
-          ><Icon name="plus" />Add game</Button
+        <Button
+          variant="secondary"
+          class="import-button"
+          aria-label="Import games"
+          title="Import games"
+          onclick={openImport}
+          ><Icon name="download" size={17} /><span>Import games</span></Button
+        ><Button
+          aria-label="Add game"
+          title="Add game"
+          onclick={() => (modal = 'add')}
+          ><Icon name="plus" size={18} /><span>Add game</span></Button
         >
       </div>
     </header>
-    {#if demo}<div class="demo-banner" role="note" aria-label="Browser mode">
-        <Icon name="info" size={16} /><span
-          >Demo collection. Changes stay in this browser tab; launching and
-          imports need the desktop app.</span
-        >
-      </div>{:else if !desktop}<div
+    {#if !demo && !desktop}<div
         class="demo-banner"
         role="note"
         aria-label="Browser mode"
@@ -1651,9 +1738,16 @@
         active.layout.details === 'right'}
     >
       <main id="library" bind:this={content} tabindex="-1">
-        {#if recentGames.length}
+        {#if featuredGames.length}
           <ContinuePlaying
-            games={recentGames}
+            bind:this={showcase}
+            games={featuredGames}
+            title={recentGames.length
+              ? 'Continue playing'
+              : collection === 'Physical'
+                ? 'On the shelf'
+                : 'In your library'}
+            browse={focusGame}
             {play}
             open={chooseGame}
             busy={pending > 0}
@@ -1661,28 +1755,118 @@
             toggle={toggleResume}
           />
         {/if}
-        <div class="collection-heading">
-          <div>
-            <h1>{shelfName || collection}</h1>
-            {#if collection === 'Game Pass'}
-              <p>PC and console catalogs. Xbox checks your subscription.</p>
-            {:else if collection === 'Xbox' && windowsDesktop}
-              <p>
-                Your Xbox purchases and installs. Find subscription games in
-                Game Pass.
-              </p>
-            {:else if collection === 'Epic' && windowsDesktop}
-              <p>
-                Games from the local Epic library. Epic checks access when you
-                install.
-              </p>
-            {:else if collection === 'Hidden'}
-              <p>Open a game to restore it to your library.</p>
-            {/if}
+        <div
+          class="collection-bar"
+          class:tools-below={active.layout.tools === 'bottom'}
+        >
+          <div class="collection-heading">
+            <div>
+              <h1>{shelfName || collection}</h1>
+              {#if collection === 'Game Pass'}
+                <p>PC and console catalogs. Xbox checks your subscription.</p>
+              {:else if collection === 'Xbox' && windowsDesktop}
+                <p>
+                  Your Xbox purchases and installs. Find subscription games in
+                  Game Pass.
+                </p>
+              {:else if collection === 'Epic' && windowsDesktop}
+                <p>
+                  Games from the local Epic library. Epic checks access when you
+                  install.
+                </p>
+              {:else if collection === 'Hidden'}
+                <p>Open a game to restore it to your library.</p>
+              {/if}
+            </div>
+            <span class="collection-total">{visible.length}</span>
           </div>
-          <span class="collection-total"
-            >{visible.length} {visible.length === 1 ? 'game' : 'games'}</span
+          <div
+            class="library-controls"
+            class:controls-bottom={active.layout.tools === 'bottom'}
           >
+            <Button
+              variant="secondary"
+              class="filter-toggle"
+              title="Library filters"
+              aria-label="Library filters"
+              onclick={() => (modal = 'filters')}
+            >
+              <Icon name="filters" size={16} /><span
+                >{ruleLabels.length
+                  ? `Filters (${ruleLabels.length})`
+                  : 'Filters'}</span
+              >
+            </Button>
+            <div class="view-controls">
+              {#if copies.size}
+                <label
+                  class="installed-filter"
+                  title="Show store copies separately"
+                  ><input
+                    type="checkbox"
+                    aria-label="Show store copies separately"
+                    bind:checked={separate}
+                  />Separate copies</label
+                >
+              {/if}
+
+              {#if collection === 'Xbox'}
+                <label class="sort-control"
+                  ><span class="sr-only">Xbox filter</span>
+                  <select bind:value={xboxFilter}>
+                    <option value="all">All Xbox</option>
+                    <option value="owned">Owned</option>
+                    <option value="console">Console only</option>
+                    <option value="pc">PC</option>
+                    <option value="installed">Installed</option>
+                  </select></label
+                >
+              {:else if collection !== 'Physical'}<label
+                  class="installed-filter"
+                  ><input
+                    type="checkbox"
+                    bind:checked={installedOnly}
+                    onchange={(e) => {
+                      if (e.currentTarget.checked) rules.uninstalled = false;
+                    }}
+                  />Installed</label
+                >{/if}<label class="sort-control"
+                ><span class="sr-only">Sort games</span><select
+                  bind:value={sort}
+                  ><option value="name">Title A–Z</option><option value="recent"
+                    >Recently played</option
+                  ><option value="playtime">Most played</option><option
+                    value="added">Recently added</option
+                  ></select
+                ></label
+              >{#if view !== 'list'}<label
+                  class="density-control"
+                  title="Cover size"
+                  ><span class="sr-only">Cover size</span><input
+                    type="range"
+                    min="130"
+                    max="320"
+                    step="10"
+                    value={active.layout.tile_width}
+                    oninput={(event) =>
+                      setTileWidth(Number(event.currentTarget.value))}
+                    onchange={saveTileWidth}
+                    aria-label="Cover size"
+                  /></label
+                >
+              {/if}
+              <div class="view-switch" aria-label="Library view">
+                {#each [{ value: 'grid', icon: 'grid', label: 'Grid view' }, { value: 'shelf', icon: 'shelf', label: 'Shelf view' }, { value: 'list', icon: 'list', label: 'List view' }] as option}<button
+                    class:active={view === option.value}
+                    title={option.label}
+                    aria-label={option.label}
+                    aria-pressed={view === option.value}
+                    onclick={() => setView(option.value as View)}
+                    ><Icon name={option.icon} size={18} /></button
+                  >{/each}
+              </div>
+            </div>
+          </div>
         </div>
         {#if activeStore}
           {@const store = activeStore}
@@ -1752,103 +1936,6 @@
             </p>
           {/if}
         {/if}
-        <div
-          class="library-controls"
-          class:controls-bottom={active.layout.tools === 'bottom'}
-        >
-          <div class="search-field">
-            <Icon name="search" size={18} /><input
-              bind:this={searchInput}
-              bind:value={query}
-              placeholder={collection === 'Physical'
-                ? 'Find a game, platform, or format'
-                : 'Search library'}
-              aria-label="Search games"
-              aria-keyshortcuts="/ Control+k"
-            />{#if query}<Button
-                variant="icon"
-                aria-label="Clear search"
-                onclick={clearSearch}><Icon name="close" size={15} /></Button
-              >{:else}<kbd>/</kbd>{/if}
-          </div>
-          <Button
-            variant="secondary"
-            class="filter-toggle"
-            aria-label="Library filters"
-            onclick={() => (modal = 'filters')}
-          >
-            <Icon name="filters" size={16} />{ruleLabels.length
-              ? `Filters (${ruleLabels.length})`
-              : 'Filters'}
-          </Button>
-          <div class="view-controls">
-            {#if copies.size}
-              <label
-                class="installed-filter"
-                title="Show store copies separately"
-                ><input
-                  type="checkbox"
-                  aria-label="Show store copies separately"
-                  bind:checked={separate}
-                />Separate copies</label
-              >
-            {/if}
-
-            {#if collection === 'Xbox'}
-              <label class="sort-control"
-                ><span class="sr-only">Xbox filter</span>
-                <select bind:value={xboxFilter}>
-                  <option value="all">All Xbox</option>
-                  <option value="owned">Owned</option>
-                  <option value="console">Console only</option>
-                  <option value="pc">PC</option>
-                  <option value="installed">Installed</option>
-                </select></label
-              >
-            {:else if collection !== 'Physical'}<label class="installed-filter"
-                ><input
-                  type="checkbox"
-                  bind:checked={installedOnly}
-                  onchange={(e) => {
-                    if (e.currentTarget.checked) rules.uninstalled = false;
-                  }}
-                />Installed</label
-              >{/if}<label class="sort-control"
-              ><span class="sr-only">Sort games</span><select bind:value={sort}
-                ><option value="name">Title A–Z</option><option value="recent"
-                  >Recently played</option
-                ><option value="playtime">Most played</option><option
-                  value="added">Recently added</option
-                ></select
-              ></label
-            >{#if view !== 'list'}<label
-                class="density-control"
-                title="Cover size"
-                ><span class="sr-only">Cover size</span><input
-                  type="range"
-                  min="130"
-                  max="320"
-                  step="10"
-                  value={active.layout.tile_width}
-                  oninput={(event) =>
-                    setTileWidth(Number(event.currentTarget.value))}
-                  onchange={saveTileWidth}
-                  aria-label="Cover size"
-                /></label
-              >
-            {/if}
-            <div class="view-switch" aria-label="Library view">
-              {#each [{ value: 'grid', icon: 'grid', label: 'Grid view' }, { value: 'shelf', icon: 'shelf', label: 'Shelf view' }, { value: 'list', icon: 'list', label: 'List view' }] as option}<button
-                  class:active={view === option.value}
-                  title={option.label}
-                  aria-label={option.label}
-                  aria-pressed={view === option.value}
-                  onclick={() => setView(option.value as View)}
-                  ><Icon name={option.icon} size={18} /></button
-                >{/each}
-            </div>
-          </div>
-        </div>
         {#if ruleLabels.length || shelfName}
           <div class="applied-filters">
             {#if shelfName}<span>{collection}</span>{/if}
@@ -1875,12 +1962,12 @@
             <h2>
               {library.games.length
                 ? 'No games on this shelf'
-                : 'Every collection starts somewhere.'}
+                : 'Your library is empty'}
             </h2>
             <p>
               {library.games.length
                 ? 'Try another search or collection to find what you’re looking for.'
-                : 'Bring your PC games together, then make the shelf your own.'}
+                : 'Add a game from your device or import a store library.'}
             </p>
             <div class="empty-actions">
               {#if library.games.length}<Button
@@ -1917,11 +2004,9 @@
                     data-selected={selectedKey === identity(game)}
                     onclick={() => chooseGame(game)}
                     ondblclick={() => play(game)}
-                    ><Cover
-                      {game}
-                      url={coverUrl(game)}
-                      compact={view === 'list'}
-                    />
+                  >
+                    {#if view === 'list'}<Cover {game} url={coverUrl(game)} />
+                    {:else}<GameCase {game} url={coverUrl(game)} />{/if}
                     <div class="game-caption">
                       <span class="game-name">{game.name}</span><span
                         class="game-source"
@@ -1948,10 +2033,7 @@
                             game.metadata.activity.progress
                           ]}</span
                         >
-                      {:else if view !== 'list' && game.metadata.genres[0]}<span
-                          class="game-meta"
-                          aria-hidden="true">{game.metadata.genres[0]}</span
-                        >{/if}
+                      {/if}
                     </div>
                     {#if view === 'list'}<span
                         class="list-last-played"
@@ -2124,6 +2206,7 @@
 
 {#snippet details(game: Game)}
   <GameDetails
+    bind:this={gameDetails}
     {game}
     cover={coverUrl(game)}
     close={() => (detailsOpen = false)}
@@ -2306,7 +2389,7 @@
   />
 {:else if modal === 'import'}<Modal
     {error}
-    title="Bring your games together"
+    title="Import games"
     close={() => {
       modal = null;
       apiKey = '';
@@ -2457,7 +2540,11 @@
             if (!selected) return;
             await updateGame(selected, { cover: null });
             modal = null;
-          })}>Use generated artwork</Button
+          })}
+        >Use {selected.target.kind === 'physical' ||
+        selected.target.kind === 'executable'
+          ? 'platform icon'
+          : 'store logo'}</Button
       >
     </div>
     <hr />

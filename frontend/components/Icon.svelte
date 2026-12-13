@@ -1,5 +1,7 @@
 <script lang="ts">
   import {
+    PanelLeft,
+    Disc3,
     SlidersHorizontal,
     Bookmark,
     ArrowLeft,
@@ -38,6 +40,8 @@
 
   type LucideIcon = typeof Library;
   const icons: Record<string, LucideIcon> = {
+    panel: PanelLeft,
+    disc: Disc3,
     filters: SlidersHorizontal,
     bookmark: Bookmark,
     library: Library,

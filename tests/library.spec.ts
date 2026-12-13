@@ -55,7 +55,7 @@ test('add, edit, duplicate validation, and remove an executable entry', async ({
     .click();
   await page.getByRole('button', { name: 'Remove game', exact: true }).click();
   await expect(
-    page.getByRole('heading', { name: 'Every collection starts somewhere.' }),
+    page.getByRole('heading', { name: 'Your library is empty' }),
   ).toBeVisible();
 });
 test('keyboard selection, dialog escape, view changes and preferences cancel', async ({
@@ -176,7 +176,23 @@ test('controller resumes browsing after closing a preferences dialog', async ({
     .poll(() => page.locator('.game-card[data-selected="true"]').innerText())
     .not.toBe(selected);
   await page.evaluate(() => {
-    (window as any).__pad.connected = false;
+    const pad = navigator.getGamepads()[0]!;
+    Object.assign(pad.axes, [0, 0]);
+    Object.assign(pad.buttons[5], { pressed: true });
+  });
+  await expect(
+    page.getByRole('button', { name: 'Play Portal 2 via Steam' }),
+  ).toBeFocused();
+  await page.evaluate(() => {
+    const pad = navigator.getGamepads()[0]!;
+    Object.assign(pad.buttons[5], { pressed: false });
+    Object.assign(pad.buttons[13], { pressed: true });
+  });
+  await expect(
+    page.getByRole('button', { name: 'Portal 2', exact: true }),
+  ).toBeFocused();
+  await page.evaluate(() => {
+    Object.assign(navigator.getGamepads()[0]!, { connected: false });
   });
 });
 

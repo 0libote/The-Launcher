@@ -204,3 +204,22 @@ test('Windows refresh all isolates failures, uses auto-detection and shows fresh
       .locator('.installation'),
   ).toHaveText('Installed');
 });
+
+test('arrow keys move between the cases and the featured game', async ({
+  page,
+}) => {
+  await page.goto('/?demo');
+  await page.locator('.game-card').first().focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(
+    page.getByRole('button', { name: 'Play Terraria via PC' }),
+  ).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(
+    page.getByRole('button', { name: 'Play Portal 2 via Steam' }),
+  ).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(
+    page.getByRole('button', { name: 'Portal 2', exact: true }),
+  ).toBeFocused();
+});

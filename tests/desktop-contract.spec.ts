@@ -536,3 +536,60 @@ test('automatic metadata continues after an unmatched Epic title without a Steam
   await page.getByRole('button', { name: 'Second', exact: true }).click();
   await expect(page.getByText('Found the second game')).toBeVisible();
 });
+
+test('only an accepted launch spins the displayed disc and reduced motion skips it', async ({
+  page,
+}) => {
+  const game = fixtureGames(1)[0];
+  game.cover = null;
+  game.metadata.background = null;
+  await page.addInitScript(
+    (state) => {
+      let request = 0;
+      Object.assign(window, {
+        __TAURI_INTERNALS__: {
+          metadata: { currentWindow: { label: 'main' } },
+          transformCallback: () => 1,
+          invoke: async (name: string) => {
+            if (name === 'game_launch') {
+              request++;
+              if (request === 1) throw new Error('Launch rejected');
+              return { launched: request !== 2 };
+            }
+            return state[name as keyof typeof state] ?? null;
+          },
+        },
+      });
+    },
+    {
+      library_load: [game],
+      workspace_load: defaultWorkspace(),
+      settings_load: { ...defaultSettings(), automatic: false },
+      startup_warnings: [],
+    },
+  );
+  await page.goto('/');
+  const play = page.getByRole('button', { name: 'Play Terraria via PC' });
+  const hero = page.locator('.resume .disc');
+  const spins = (node: Element) =>
+    node.getAnimations().some((animation) => animation.id === 'disc-launch');
+  await play.click();
+  await expect(page.getByRole('alert')).toContainText('Launch rejected');
+  expect(await hero.evaluate(spins)).toBe(false);
+  await play.click();
+  await expect(page.getByRole('status')).toContainText('Installation opened');
+  expect(await hero.evaluate(spins)).toBe(false);
+  await play.click();
+  await expect.poll(() => hero.evaluate(spins)).toBe(true);
+  await expect.poll(() => hero.evaluate(spins)).toBe(false);
+  await page.getByRole('button', { name: 'Open details for Terraria' }).click();
+  const details = page.getByRole('dialog').locator('.disc');
+  await page.getByRole('button', { name: 'Play game', exact: true }).click();
+  await expect.poll(() => details.evaluate(spins)).toBe(true);
+  expect(await hero.evaluate(spins)).toBe(false);
+  await page.keyboard.press('Escape');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await play.click();
+  await expect(page.getByRole('status')).toContainText('Launch request sent');
+  expect(await hero.evaluate(spins)).toBe(false);
+});

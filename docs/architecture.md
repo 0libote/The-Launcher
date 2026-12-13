@@ -39,11 +39,11 @@ Imports merge by store identity and preserve custom titles, favorites, hidden fl
 
 On Windows, manual Game Pass imports and background refreshes share one catalog and Xbox Store product identity. The default market follows Windows. A successful manual import saves the selected market in webview local storage for later refreshes. An unmatched legacy manual listing upgrades in place when its product is fetched. If a store copy already exists, preserve both records and show only the store copy in Game Pass. Legacy listings remain accessible in All games and carry no verified plan membership. Catalog presence does not prove entitlement. Opening an install page does not count as playing a game.
 
-Artwork is read through bounded Rust decoding and returned as JPEG or PNG thumbnails, not unrestricted filesystem URLs. Missing artwork has deterministic generated covers. Only nearby covers are requested; list/grid/shelf screens progressively render entries. Browsing, filtering, and selection stay local and usable offline.
+Artwork is read through bounded Rust decoding and returned as JPEG or PNG thumbnails, not unrestricted filesystem URLs. Missing covers use the same local store icons as the navigation rail. Only nearby covers are requested; list/grid/shelf screens progressively render entries. Browsing, filtering, and selection stay local and usable offline.
 
 ## Desktop versus browser
 
-A browser without Tauri displays an empty explanatory screen. The explicit `?demo` mode uses synthetic fixture entries, generated art and tab-scoped session storage; it cannot read or overwrite a real collection. It exists for UI development, screenshots, and performance testing. It is not the Docker server or synchronization implementation.
+A browser without Tauri displays an empty explanatory screen. The explicit `?demo` mode uses synthetic fixture entries, public store artwork and tab-scoped session storage; it cannot read or overwrite a real collection. It exists for UI development, screenshots, and performance testing. It is not the Docker server or synchronization implementation.
 
 Future server ownership records must separate catalogue information, owned copies, and device-specific availability. A phone must be able to list a physical cartridge or remote game without pretending it has a Windows launch path. Start the eventual server with read-only published catalogue access; leave local launching in the desktop agent.
 

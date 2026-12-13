@@ -1,10 +1,6 @@
 import { emptyMetadata, type Game, type Target } from './model';
 
-// Demo-only catalogue: real store games with hotlinked Steam CDN artwork so
-// screenshots and UI iteration look like a lived-in library. Nothing here is
-// bundled or shipped; offline the covers fall back to generated art. The two
-// entries without CDN art (Fortnite, Halo Infinite) intentionally exercise
-// that fallback alongside real covers.
+// Fortnite and Halo Infinite exercise missing covers alongside real CDN artwork.
 const cdn = (appId: number, file: string) =>
   `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/${file}`;
 const art = (appId: number) => ({

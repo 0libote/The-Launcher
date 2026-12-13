@@ -79,16 +79,16 @@ pub struct Skin {
 impl Default for Skin {
     fn default() -> Self {
         Self {
-            background: [252, 252, 252],
-            navigation: [250, 250, 250],
+            background: [248, 249, 250],
+            navigation: [239, 241, 243],
             surface: [255, 255, 255],
-            raised: [244, 244, 245],
-            text: [24, 24, 27],
-            muted: [82, 82, 91],
-            faint: [113, 113, 122],
-            line: [228, 228, 231],
-            accent: [219, 39, 119],
-            selection: [219, 39, 119],
+            raised: [230, 234, 237],
+            text: [23, 28, 33],
+            muted: [70, 81, 92],
+            faint: [95, 107, 117],
+            line: [220, 225, 229],
+            accent: [0, 113, 92],
+            selection: [0, 113, 92],
         }
     }
 }

@@ -13,7 +13,7 @@
     source,
   } from '../lib/model';
   import ArtworkImage from './ArtworkImage.svelte';
-  import Cover from './Cover.svelte';
+  import GameCase from './GameCase.svelte';
   import Button from './ui/button.svelte';
   import Icon from './Icon.svelte';
   let {
@@ -48,6 +48,10 @@
     openLink: (index: number) => void;
   } = $props();
   const action = $derived(gameAction(game));
+  let media = $state<GameCase>();
+  export function spin(launched: Game) {
+    media?.spin(launched);
+  }
 </script>
 
 <section class="game-details" aria-label={`${game.name} details`}>
@@ -63,11 +67,11 @@
       <span class="detail-hero-source">{source(game)}</span>
     </div>{/if}
   <div class="detail-identity" class:no-hero={!game.metadata.background}>
-    {#if cover || game.cover || (game.metadata.store_cover && !game.metadata.generated_cover)}<div
-        class="detail-cover"
-      >
-        <Cover {game} url={cover} />
-      </div>{/if}
+    <div class="detail-cover">
+      {#key identity(game)}
+        <GameCase bind:this={media} {game} url={cover} display />
+      {/key}
+    </div>
     <div class="detail-heading">
       {#if game.metadata.logo}<div class="detail-logo">
           <ArtworkImage {game} kind="logo" />

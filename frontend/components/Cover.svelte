@@ -1,13 +1,9 @@
 <script lang="ts">
   import { desktop } from '../lib/api';
   import { coverThumbnail } from '../lib/artwork';
-  import { artSeed, initials, source } from '../lib/model';
-  import type { Game } from '../lib/model';
-  let {
-    game,
-    url = null,
-    compact = false,
-  }: { game: Game; url?: string | null; compact?: boolean } = $props();
+  import { source, type Game } from '../lib/model';
+  import StoreIcon from './StoreIcon.svelte';
+  let { game, url = null }: { game: Game; url?: string | null } = $props();
   let failed = $state(false);
   let loaded = $state(false);
   let element = $state<HTMLDivElement>();
@@ -28,10 +24,7 @@
     if (!node || !path || !desktop || url) return;
     let alive = true;
     let loaded = false;
-    // Load once on first visibility and keep the result: clearing on
-    // scroll-out flashes the generated placeholder every time a tile
-    // re-enters the viewport. Mounted tiles are batch-capped, so keeping
-    // resolved images is bounded.
+    // Keep resolved images mounted to avoid flashing on scroll.
     const observer = new IntersectionObserver(
       (entries) => {
         if (loaded || !entries.some((entry) => entry.isIntersecting)) return;
@@ -58,19 +51,12 @@
     failed = false;
     loaded = false;
   });
-  // Local art is still decoding: show a neutral shimmer, never the generated
-  // stand-in, so nothing on screen pretends to be the cover.
   const waiting = $derived(
     desktop && !failed && !url && !localUrl && !remote && !!path,
   );
 </script>
 
-<div
-  aria-hidden="true"
-  bind:this={element}
-  class="cover art-{artSeed(game.name)}"
-  class:compact
->
+<div aria-hidden="true" bind:this={element} class="cover">
   {#if (url || localUrl || remote) && !failed}<img
       src={url || localUrl || remote || ''}
       alt=""
@@ -81,10 +67,5 @@
       onerror={() => (failed = true)}
     />
   {:else if waiting}<div class="cover-loading" aria-hidden="true"></div>
-  {:else}<div class="cover-art" aria-hidden="true">
-      <div class="art-orbit"></div>
-      <span class="art-initials">{initials(game.name)}</span><span
-        class="art-name">{game.name}</span
-      ><span class="art-edition">{source(game)} collection</span>
-    </div>{/if}
+  {:else}<StoreIcon store={source(game)} />{/if}
 </div>

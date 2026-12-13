@@ -4,10 +4,10 @@ Open **Preferences → Appearance** to change the shell. Changes preview across 
 
 - Choose grid, list, or shelf view. Shelf uses a wrapped grid of case-like covers with a shelf edge, not a 3D renderer.
 - Drag the cover-size slider in the toolbar for quick zoom (Playnite-style); the full range stays in Preferences.
-- Collapse the navigation rail with the top-left toggle; on phones the same button opens the drawer.
+- Use the top-left toggle to expand the platform icons into a labeled sidebar. The navigation width setting applies to this expanded sidebar.
 - Place navigation on the left/right or hide it; the top-left navigation toggle can reopen it. On phones navigation becomes a drawer.
 - Open game details in a dialog or side panel. **Open on request** retains the dialog without a persistent side panel; selecting a game always makes its actions available.
-- Put the search/view toolbar above or below the collection.
+- Place filters and view controls above or below the collection. Search stays in the header.
 - Adjust cover and panel widths. Narrow viewports cap sizes to keep the library usable.
 - Change all ten skin colors. Covers keep their own artwork colors. Your choices can affect contrast; the bundled palette is tested, arbitrary user colors are not guaranteed accessible.
 - Duplicate/name up to 32 layouts and switch between them. Existing workspace files retain their model and saved settings.

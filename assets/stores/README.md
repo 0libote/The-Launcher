@@ -1,0 +1,1 @@
+These seven SVGs are unmodified [Simple Icons v11.15.0](https://github.com/simple-icons/simple-icons/tree/11.15.0/icons) assets distributed under [CC0](https://github.com/simple-icons/simple-icons/blob/11.15.0/LICENSE.md). The brands retain their respective trademarks. The launcher bundles these icons for offline use.

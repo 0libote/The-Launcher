@@ -67,7 +67,7 @@ test('add, search, edit, and remove a physical copy', async ({ page }) => {
     .click();
   await page.getByRole('button', { name: 'Remove game', exact: true }).click();
   await expect(
-    page.getByRole('heading', { name: 'Every collection starts somewhere.' }),
+    page.getByRole('heading', { name: 'Your library is empty' }),
   ).toBeVisible();
 });
 
@@ -93,4 +93,32 @@ test('the physical shelf ignores the installed filter and defaults to physical r
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Physical' })).toBeVisible();
   await expect(page.locator('.game-card')).toHaveCount(1);
+});
+
+test('the physical shelf shows discs and cartridges without a launch action', async ({
+  page,
+}) => {
+  await page.goto('/?demo&count=0');
+  await page
+    .getByRole('navigation', { name: 'Platforms' })
+    .getByText('Physical', { exact: true })
+    .click();
+  for (const format of ['Disc', 'Cartridge']) {
+    await page.getByRole('button', { name: 'Add game', exact: true }).click();
+    await page.getByLabel('Game name', { exact: true }).fill(format + ' game');
+    await page
+      .getByLabel('Platform', { exact: true })
+      .fill(format === 'Disc' ? 'Xbox 360' : 'Nintendo 64');
+    await page.getByLabel('Format', { exact: true }).fill(format);
+    await page.getByRole('button', { name: 'Save game', exact: true }).click();
+  }
+  const shelf = page.getByRole('region', { name: 'On the shelf' });
+  await expect(shelf.locator('.cartridge')).toBeVisible();
+  await shelf.getByRole('button', { name: 'Next game' }).click();
+  await expect(shelf.locator('.disc')).toBeVisible();
+  await expect(shelf.getByRole('button', { name: /^Play/ })).toHaveCount(0);
+  await shelf
+    .getByRole('button', { name: 'Open details for Disc game' })
+    .click();
+  await expect(page.getByRole('dialog').locator('.disc')).toBeVisible();
 });

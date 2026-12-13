@@ -177,7 +177,7 @@ export const defaultSettings = (): Settings => ({
   download_logo: false,
   artwork_provider: 'Steam',
 });
-export const t3LightSkin = (): Skin => ({
+const previousLightSkin = (): Skin => ({
   background: [252, 252, 252],
   navigation: [250, 250, 250],
   surface: [255, 255, 255],
@@ -188,6 +188,18 @@ export const t3LightSkin = (): Skin => ({
   line: [228, 228, 231],
   accent: [219, 39, 119],
   selection: [219, 39, 119],
+});
+export const t3LightSkin = (): Skin => ({
+  background: [248, 249, 250],
+  navigation: [239, 241, 243],
+  surface: [255, 255, 255],
+  raised: [230, 234, 237],
+  text: [23, 28, 33],
+  muted: [70, 81, 92],
+  faint: [95, 107, 117],
+  line: [220, 225, 229],
+  accent: [0, 113, 92],
+  selection: [0, 113, 92],
 });
 export const legacyDefaultSkin = (): Skin => ({
   background: [16, 20, 32],
@@ -201,11 +213,17 @@ export const legacyDefaultSkin = (): Skin => ({
   accent: [255, 151, 124],
   selection: [159, 222, 204],
 });
-/** True when a skin is the pre-T3 default, i.e. never customized by the user. */
-export function isLegacyDefaultSkin(skin: Skin): boolean {
-  return JSON.stringify(skin) === JSON.stringify(legacyDefaultSkin());
+function matchesSkin(skin: Skin, preset: Skin) {
+  return (Object.keys(preset) as (keyof Skin)[]).every(
+    (key) => skin[key].join() === preset[key].join(),
+  );
 }
-export const t3DarkSkin = (): Skin => ({
+export function isLegacyDefaultSkin(skin: Skin): boolean {
+  return [legacyDefaultSkin(), previousDarkSkin(), previousLightSkin()].some(
+    (preset) => matchesSkin(skin, preset),
+  );
+}
+const previousDarkSkin = (): Skin => ({
   background: [9, 9, 11],
   navigation: [16, 16, 19],
   surface: [20, 20, 23],
@@ -218,13 +236,21 @@ export const t3DarkSkin = (): Skin => ({
   accent: [244, 114, 182],
   selection: [244, 114, 182],
 });
+export const t3DarkSkin = (): Skin => ({
+  background: [18, 20, 23],
+  navigation: [25, 28, 32],
+  surface: [32, 36, 41],
+  raised: [44, 50, 57],
+  text: [244, 246, 248],
+  muted: [177, 186, 196],
+  faint: [148, 159, 174],
+  line: [48, 53, 59],
+  accent: [112, 230, 193],
+  selection: [112, 230, 193],
+});
 export function skinPreset(skin: Skin) {
-  const matches = (preset: Skin) =>
-    (Object.keys(preset) as (keyof Skin)[]).every(
-      (key) => skin[key].join() === preset[key].join(),
-    );
-  if (matches(t3LightSkin())) return 'light';
-  if (matches(t3DarkSkin())) return 'dark';
+  if (matchesSkin(skin, t3LightSkin())) return 'light';
+  if (matchesSkin(skin, t3DarkSkin())) return 'dark';
   return null;
 }
 export const defaultWorkspace = (): Workspace => ({
@@ -249,20 +275,22 @@ export const defaultWorkspace = (): Workspace => ({
     },
   ],
 });
-export function source(game: Game): string {
-  return {
-    executable: 'PC',
-    ea: 'EA',
-    battlenet: 'Battle.net',
-    gog: 'GOG',
-    ubisoft: 'Ubisoft Connect',
-    steam: 'Steam',
-    epic: 'Epic',
-    xbox: 'Xbox',
-    xbox_store: 'Xbox',
-    game_pass: 'Game Pass',
-    physical: 'Physical',
-  }[game.target.kind];
+export function source(game: Game) {
+  return (
+    {
+      executable: 'PC',
+      ea: 'EA',
+      battlenet: 'Battle.net',
+      gog: 'GOG',
+      ubisoft: 'Ubisoft Connect',
+      steam: 'Steam',
+      epic: 'Epic',
+      xbox: 'Xbox',
+      xbox_store: 'Xbox',
+      game_pass: 'Game Pass',
+      physical: 'Physical',
+    } as const
+  )[game.target.kind];
 }
 
 export type XboxFilter = 'all' | 'owned' | 'console' | 'pc' | 'installed';
@@ -471,23 +499,6 @@ export function filterGames(
     );
   if (sort === 'added') result.reverse();
   return result;
-}
-export function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => Array.from(word)[0])
-    .join('')
-    .toUpperCase();
-}
-export function artSeed(name: string): number {
-  return (
-    Array.from(name).reduce(
-      (hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0,
-      7,
-    ) % 6
-  );
 }
 export function playtime(seconds?: number): string {
   if (seconds == null) return 'Unavailable';

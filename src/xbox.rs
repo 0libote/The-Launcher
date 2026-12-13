@@ -159,6 +159,7 @@ fn run_scan_script(shell: &str, script: &str) -> std::io::Result<std::process::O
 
 /// PowerShell console output is usually UTF-8 but can arrive as UTF-16LE;
 /// never fail the whole import on undecodable bytes.
+#[cfg(any(windows, test))]
 fn decode_ps_output(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return text.to_string();
