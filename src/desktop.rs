@@ -1026,15 +1026,17 @@ fn upsert_xbox_store_products(
     products: Vec<game_pass::Product>,
 ) -> Result<usize> {
     let mut added = 0;
-    for product in products {
-        let handle = format!("xbox-store:{}", product.id);
-        if let Some(index) = library.index_of(&handle) {
+    'products: for product in products {
+        for game in &mut library.games {
             if let Target::XboxStore {
+                product_id,
                 package_families,
                 console_only,
                 package_id,
                 ..
-            } = &mut library.games[index].target
+            } = &mut game.target
+                // Store handles uppercase only the saved ID.
+                && product_id.bytes().map(|b| b.to_ascii_uppercase()).eq(product.id.bytes())
             {
                 if !product.console_only || package_id.is_some() {
                     *console_only = false;
@@ -1042,8 +1044,8 @@ fn upsert_xbox_store_products(
                 package_families.extend(product.package_families);
                 package_families.sort_unstable();
                 package_families.dedup();
+                continue 'products;
             }
-            continue;
         }
         if let Some(game) = library
             .games
