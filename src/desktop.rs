@@ -2312,12 +2312,18 @@ mod bridge {
         Ok((inner.library.clone(), state.paths.clone()))
     }
 
-    /// Apply `edit` to a clone inside blocking IO, persist it transactionally,
-    /// then publish the result to memory. Returns the persisted library.
     async fn persist_library_result<T: Send + 'static>(
         state: &AppState,
         edit: impl FnOnce(&mut Library) -> Result<T> + Send + 'static,
     ) -> Result<(Library, T), String> {
+        persist_library_with(state, edit, |next| (next.clone(), next)).await
+    }
+
+    async fn persist_library_with<T: Send + 'static, R>(
+        state: &AppState,
+        edit: impl FnOnce(&mut Library) -> Result<T> + Send + 'static,
+        split: impl FnOnce(Library) -> (Library, R),
+    ) -> Result<(R, T), String> {
         let _write = state.write_gate.lock().await;
         let (snapshot, paths) = snapshot(state)?;
         let (next, result) =
@@ -2329,12 +2335,13 @@ mod bridge {
             .await
             .map_err(|error| format!("Background task failed: {error}"))?
             .map_err(fail)?;
-        state
+        let mut inner = state
             .inner
             .lock()
-            .map_err(|_| "Application state is unavailable".to_string())?
-            .library = next.clone();
-        Ok((next, result))
+            .map_err(|_| "Application state is unavailable".to_string())?;
+        let (published, output) = split(next);
+        inner.library = published;
+        Ok((output, result))
     }
 
     async fn persist_library(
@@ -2401,14 +2408,15 @@ mod bridge {
         favorite: bool,
     ) -> Result<Game, String> {
         let lookup = handle.clone();
-        let next = persist_library(&state, move |library| {
-            set_favorite(library, &handle, favorite)?;
-            Ok(())
-        })
+        let ((), game) = persist_library_with(
+            &state,
+            move |library| set_favorite(library, &handle, favorite),
+            |next| (next, ()),
+        )
         .await?;
-        next.games
-            .into_iter()
-            .find(|game| game.handle() == lookup)
+        // A legacy Xbox package handle can resolve for editing but fail the exact lookup.
+        (game.handle() == lookup)
+            .then_some(game)
             .context("That game is no longer in the library")
             .map_err(fail)
     }
