@@ -73,7 +73,7 @@
     type Settings,
   } from './lib/model';
   type Appearance = 'system' | 'light' | 'dark';
-  let library = $state<Library>({ schema_version: 1, games: [] });
+  let library = $state.raw<Library>({ schema_version: 1, games: [] });
   let workspace = $state(defaultWorkspace());
   let previewWorkspace = $state<Workspace | null>(null);
   let settings = $state(defaultSettings());
@@ -1065,9 +1065,11 @@
             ),
           ];
           const index = library.games.indexOf(game);
-          if (index >= 0 && result.game && identity(result.game) === key)
-            library.games[index] = result.game;
-          else await reloadLibrary();
+          if (index >= 0 && result.game && identity(result.game) === key) {
+            const games = library.games.slice();
+            games[index] = result.game;
+            library = { ...library, games };
+          } else await reloadLibrary();
           if (
             result.warnings?.some((warning) =>
               warning.includes('No unique Steam match'),
