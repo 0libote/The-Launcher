@@ -720,10 +720,6 @@ pub fn cleanup_artwork_cache(library: &Library, cache_dir: &Path) -> ArtworkClea
 
 // --- Preservation-aware import merges (behavior carried over from the shell) ---
 
-fn steam_handle(app_id: u32) -> String {
-    format!("steam:{app_id}")
-}
-
 fn apply_steam_activity(
     library: &mut Library,
     activity: &std::collections::HashMap<u32, steam::Activity>,
@@ -764,8 +760,11 @@ pub fn merge_steam_import(library: &mut Library, imported: &steam::ImportResult)
         }
     }
     for game in &imported.games {
-        let handle = steam_handle(game.app_id);
-        if let Some(existing) = library.games.iter_mut().find(|g| g.handle() == handle) {
+        if let Some(existing) = library
+            .games
+            .iter_mut()
+            .find(|g| matches!(g.target, Target::Steam { app_id } if app_id == game.app_id))
+        {
             if game.installed || imported.warnings.is_empty() {
                 existing
                     .metadata
@@ -778,7 +777,7 @@ pub fn merge_steam_import(library: &mut Library, imported: &steam::ImportResult)
             }
             continue;
         }
-        library.add(Game {
+        let new_game = Game {
             metadata: metadata::GameMetadata {
                 install_root: game.install_location.clone(),
                 ..Default::default()
@@ -792,10 +791,21 @@ pub fn merge_steam_import(library: &mut Library, imported: &steam::ImportResult)
             cover: game.cover.clone(),
             installed: Some(game.installed),
             hidden: false,
-        })?;
+        };
+        // The lookup above already checked the Steam duplicate key used by Library::add.
+        validate_game(&new_game)?;
+        library.games.push(new_game);
         added += 1;
     }
-    apply_steam_activity(library, &imported.activity);
+    if imported.activity.len() > 1 {
+        apply_steam_activity(library, &imported.activity);
+    } else if let Some(&id) = imported.activity.keys().next() {
+        for game in &mut library.games {
+            if matches!(game.target, Target::Steam { app_id } if app_id == id) {
+                apply_steam_game_activity(game, &imported.activity);
+            }
+        }
+    }
     Ok(added)
 }
 
@@ -1554,6 +1564,36 @@ mod tests {
         assert!(outcome.removed && !outcome.hidden);
         assert!(library.index_of(&exe_handle).is_none());
         assert!(remove_game(&mut library, &exe_handle).is_err());
+    }
+
+    #[test]
+    fn steam_merge_validates_new_games_and_reuses_the_first_copy() {
+        let mut library = Library::default();
+        let game = steam::SteamGame {
+            app_id: 7,
+            name: "Original".into(),
+            installed: false,
+            install_location: None,
+            cover: None,
+        };
+        let mut scan = steam::ImportResult {
+            games: vec![
+                game.clone(),
+                steam::SteamGame {
+                    name: "Renamed upstream".into(),
+                    installed: true,
+                    ..game.clone()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(merge_steam_import(&mut library, &scan).unwrap(), 1);
+        assert_eq!(library.games[0].name, "Original");
+        assert_eq!(library.games[0].installed, Some(true));
+
+        scan.games = vec![steam::SteamGame { app_id: 0, ..game }];
+        assert!(merge_steam_import(&mut library, &scan).is_err());
+        assert_eq!(library.games.len(), 1);
     }
 
     #[test]
