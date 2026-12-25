@@ -814,18 +814,38 @@ pub fn merge_steam_import(library: &mut Library, imported: &steam::ImportResult)
 /// as a duplicate.
 pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -> Result<usize> {
     let mut added = 0;
-    if imported.warnings.is_empty() {
+    let clean = imported.warnings.is_empty();
+    if clean {
         for game in &mut library.games {
             if matches!(game.target, Target::Epic { .. }) {
                 game.installed = Some(false);
             }
         }
     }
+    let mut by_app = (imported.games.len() > 1).then(|| {
+        let mut indices = HashMap::with_capacity(imported.games.len());
+        for (index, game) in library.games.iter().enumerate() {
+            if let Target::Epic { app_name, .. } = &game.target {
+                indices
+                    .entry(app_name.to_ascii_lowercase())
+                    .or_insert(index);
+            }
+        }
+        indices
+    });
     for game in &imported.games {
         let installed = game.install_location.is_some();
-        let handle = format!("epic:{}", game.app_name.to_ascii_lowercase());
-        if let Some(existing) = library.games.iter_mut().find(|g| g.handle() == handle) {
-            if installed || imported.warnings.is_empty() {
+        let key = game.app_name.to_ascii_lowercase();
+        let index = if let Some(indices) = &by_app {
+            indices.get(&key).copied()
+        } else {
+            library.games.iter().position(|g| {
+                matches!(&g.target, Target::Epic { app_name, .. } if app_name.eq_ignore_ascii_case(&key))
+            })
+        };
+        if let Some(index) = index {
+            let existing = &mut library.games[index];
+            if installed || clean {
                 existing
                     .metadata
                     .install_root
@@ -845,7 +865,7 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
             }
             continue;
         }
-        library.add(Game {
+        let new_game = Game {
             metadata: metadata::GameMetadata {
                 install_root: game.install_location.clone(),
                 ..Default::default()
@@ -861,7 +881,12 @@ pub fn merge_epic_import(library: &mut Library, imported: &epic::ImportResult) -
             cover: None,
             installed: Some(installed),
             hidden: false,
-        })?;
+        };
+        validate_game(&new_game)?;
+        if let Some(indices) = &mut by_app {
+            indices.insert(key, library.games.len());
+        }
+        library.games.push(new_game);
         added += 1;
     }
     Ok(added)
@@ -2006,6 +2031,48 @@ mod tests {
         assert_eq!(merge_epic_import(&mut library, &imported).unwrap(), 0);
         assert_eq!(library.games.len(), 1);
         assert_eq!(library.games[0].installed, Some(true));
+    }
+
+    #[test]
+    fn epic_batch_updates_an_earlier_insert_and_validates_new_rows() {
+        let mut library = Library::default();
+        let first = epic::EpicGame {
+            app_name: "Example".into(),
+            display_name: "Original".into(),
+            install_location: Some("/games/example".into()),
+            catalog_namespace: String::new(),
+            catalog_item_id: String::new(),
+        };
+        let imported = epic::ImportResult {
+            games: vec![
+                first.clone(),
+                epic::EpicGame {
+                    app_name: "EXAMPLE".into(),
+                    display_name: "Other".into(),
+                    install_location: None,
+                    catalog_namespace: "ns".into(),
+                    catalog_item_id: "item".into(),
+                },
+            ],
+            warnings: vec!["Incomplete scan".into()],
+        };
+        assert_eq!(merge_epic_import(&mut library, &imported).unwrap(), 1);
+        let [game] = library.games.as_slice() else {
+            panic!("expected one Epic entry");
+        };
+        assert_eq!(game.name, first.display_name);
+        assert_eq!(game.installed, Some(true));
+        assert_eq!(game.metadata.install_root, first.install_location);
+        assert!(matches!(
+            &game.target,
+            Target::Epic { app_name, catalog_namespace, catalog_item_id }
+                if app_name == "Example" && catalog_namespace == "ns" && catalog_item_id == "item"
+        ));
+
+        let mut invalid = imported;
+        invalid.games[1].app_name.clear();
+        assert!(merge_epic_import(&mut library, &invalid).is_err());
+        assert_eq!(library.games.len(), 1);
     }
 
     #[test]
